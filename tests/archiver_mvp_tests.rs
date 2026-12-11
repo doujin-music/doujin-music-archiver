@@ -11,6 +11,7 @@ use doujin_music_archiver::planner::{
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints, SearchQuery};
 use doujin_music_archiver::scanner::sha256_file;
 use doujin_music_archiver::server::{run_server_with_listener, ServerConfig};
+use doujin_music_archiver::sync::{run_full_catalog_sync, SyncOptions};
 use encoding_rs::{GB18030, SHIFT_JIS};
 use std::fs;
 use std::io::{Read, Write};
@@ -249,6 +250,41 @@ fn web_console_api_serves_state_and_manual_aliases() {
 
     stop.store(true, Ordering::Relaxed);
     let _ = srv_handle.join();
+}
+
+#[test]
+fn full_catalog_sync_paginates_and_resumes_with_duplicate_tracking() {
+    let server = MockMetadataServer::start();
+    let tmp = TempDir::new().unwrap();
+    let cache_path = tmp.path().join("sync_cache.db");
+
+    let opts = SyncOptions {
+        cache_db: cache_path.clone(),
+        providers: vec![ProviderKind::TouhouDb],
+        endpoints: server.endpoints(),
+        bangumi_token: None,
+        bangumi_mirror_prefix: String::new(),
+        page_delay_ms: 0,
+        max_pages_per_task: Some(2),
+    };
+
+    run_full_catalog_sync(&opts).unwrap();
+
+    let cache = MetadataCache::open(&cache_path).unwrap();
+    let summary = cache.catalog_summary().unwrap();
+    assert_eq!(summary.total_albums, 1);
+    assert_eq!(summary.total_tracks, 2);
+    assert_eq!(summary.total_original_songs, 1);
+    assert_eq!(summary.tracks_with_lineage, 1);
+
+    let cursors = cache.list_sync_cursors().unwrap();
+    let alb_cur = cursors
+        .iter()
+        .find(|c| c.task_key == "touhoudb:albums")
+        .unwrap();
+    assert_eq!(alb_cur.status, "completed");
+    assert_eq!(alb_cur.inserted_items, 1);
+    assert_eq!(alb_cur.duplicate_items, 0);
 }
 
 #[test]
@@ -551,8 +587,41 @@ impl Drop for MockMetadataServer {
 }
 
 fn route_mock_response(path: &str) -> &'static str {
-    if path.starts_with("/api/albums") {
+    if path.starts_with("/api/artists?") {
+        if path.contains("start=0&") {
+            r#"{
+              "totalCount": 1,
+              "items": [{
+                "id": 166,
+                "name": "Alstroemeria Records",
+                "additionalNames": "アルストロメリアレコーズ"
+              }]
+            }"#
+        } else {
+            r#"{ "totalCount": 1, "items": [] }"#
+        }
+    } else if path.starts_with("/api/songs?") {
+        if path.contains("start=0&") {
+            r#"{
+              "totalCount": 1,
+              "items": [{
+                "id": 289,
+                "name": "Bad Apple!!",
+                "defaultName": "Bad Apple!!",
+                "artistString": "ZUN",
+                "songType": "Original",
+                "albums": [{ "name": "東方幻想郷　～ Lotus Land Story", "discType": "Album" }]
+              }]
+            }"#
+        } else {
+            r#"{ "totalCount": 1, "items": [] }"#
+        }
+    } else if path.starts_with("/api/albums") {
+        if path.contains("start=") && !path.contains("start=0&") {
+            return r#"{ "totalCount": 1, "items": [] }"#;
+        }
         r#"{
+          "totalCount": 1,
           "items": [{
             "id": 82,
             "name": "Lovelight",

@@ -8,3 +8,4 @@ pub mod providers;
 pub mod resolver;
 pub mod scanner;
 pub mod server;
+pub mod sync;

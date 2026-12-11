@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +33,112 @@ pub struct CheckpointRecord {
     pub error_msg: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncCursorRecord {
+    pub task_key: String,
+    pub provider: String,
+    pub entity_kind: String,
+    pub next_offset: u64,
+    pub total_count: Option<u64>,
+    pub inserted_items: u64,
+    pub duplicate_items: u64,
+    pub failed_pages: u64,
+    pub status: String,
+    pub speed_per_sec: f64,
+    pub eta_seconds: Option<u64>,
+    pub last_error: Option<String>,
+    pub started_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogSummary {
+    pub total_albums: u64,
+    pub total_tracks: u64,
+    pub total_original_songs: u64,
+    pub total_circle_aliases: u64,
+    pub circle_non_empty_pct: f64,
+    pub catalog_no_non_empty_pct: f64,
+    pub release_date_non_empty_pct: f64,
+    pub cover_non_empty_pct: f64,
+    pub avg_tracks_per_album: f64,
+    pub tracks_with_lineage: u64,
+    pub lineage_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogAlbumRow {
+    pub provider: String,
+    pub album_id: String,
+    pub title: String,
+    pub circle: Option<String>,
+    pub album_artist: Option<String>,
+    pub catalog_number: Option<String>,
+    pub event_name: Option<String>,
+    pub release_date: Option<String>,
+    pub cover_url: Option<String>,
+    pub track_count: u32,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogTrackRow {
+    pub disc_number: u32,
+    pub track_number: u32,
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration_seconds: Option<u32>,
+    pub original_title: Option<String>,
+    pub original_artist: Option<String>,
+    pub original_work: Option<String>,
+    pub original_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogSongInput {
+    pub provider: String,
+    pub song_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub song_type: Option<String>,
+    pub original_song_id: Option<String>,
+    pub source_work: Option<String>,
+    pub length_seconds: Option<u32>,
+    pub publish_date: Option<String>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogTrackInput {
+    pub disc_number: u32,
+    pub track_number: u32,
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration_seconds: Option<u32>,
+    pub song_id: Option<String>,
+    pub original_song_id: Option<String>,
+    pub original_title: Option<String>,
+    pub original_artist: Option<String>,
+    pub original_work: Option<String>,
+    pub original_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogAlbumInput {
+    pub provider: String,
+    pub album_id: String,
+    pub title: String,
+    pub circle: Option<String>,
+    pub circle_aliases: Vec<String>,
+    pub album_artist: Option<String>,
+    pub catalog_number: Option<String>,
+    pub event_name: Option<String>,
+    pub release_date: Option<String>,
+    pub cover_url: Option<String>,
+    pub source_url: Option<String>,
+    pub tracks: Vec<CatalogTrackInput>,
+}
+
 pub struct MetadataCache {
     conn: Connection,
 }
@@ -47,6 +153,7 @@ impl MetadataCache {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open SQLite cache {}", path.display()))?;
+        conn.busy_timeout(Duration::from_millis(8000))?;
         let cache = Self { conn };
         cache.init_schema()?;
         Ok(cache)
@@ -95,6 +202,81 @@ impl MetadataCache {
                 error_msg TEXT,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (job_id, album_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS catalog_songs (
+                provider TEXT NOT NULL,
+                song_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT,
+                song_type TEXT,
+                original_song_id TEXT,
+                source_work TEXT,
+                length_seconds INTEGER,
+                publish_date TEXT,
+                source_url TEXT,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, song_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS catalog_albums (
+                provider TEXT NOT NULL,
+                album_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                circle TEXT,
+                album_artist TEXT,
+                catalog_number TEXT,
+                event_name TEXT,
+                release_date TEXT,
+                cover_url TEXT,
+                track_count INTEGER NOT NULL DEFAULT 0,
+                source_url TEXT,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, album_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_catalog_albums_catno
+                ON catalog_albums(catalog_number);
+            CREATE INDEX IF NOT EXISTS idx_catalog_albums_title
+                ON catalog_albums(title);
+            CREATE INDEX IF NOT EXISTS idx_catalog_albums_provider_updated
+                ON catalog_albums(provider, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS catalog_tracks (
+                provider TEXT NOT NULL,
+                album_id TEXT NOT NULL,
+                disc_number INTEGER NOT NULL,
+                track_number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT,
+                duration_seconds INTEGER,
+                song_id TEXT,
+                original_song_id TEXT,
+                original_title TEXT,
+                original_artist TEXT,
+                original_work TEXT,
+                original_url TEXT,
+                PRIMARY KEY (provider, album_id, disc_number, track_number)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_catalog_tracks_orig_id
+                ON catalog_tracks(provider, original_song_id);
+
+            CREATE TABLE IF NOT EXISTS sync_cursors (
+                task_key TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                entity_kind TEXT NOT NULL,
+                next_offset INTEGER NOT NULL DEFAULT 0,
+                total_count INTEGER,
+                inserted_items INTEGER NOT NULL DEFAULT 0,
+                duplicate_items INTEGER NOT NULL DEFAULT 0,
+                failed_pages INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                speed_per_sec REAL NOT NULL DEFAULT 0.0,
+                eta_seconds INTEGER,
+                last_error TEXT,
+                started_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
             );
             ",
         )?;
@@ -302,7 +484,8 @@ impl MetadataCache {
         let mut stmt = self.conn.prepare(
             "SELECT alias_norm, alias_raw, canonical_name, source_provider
              FROM circle_aliases
-             ORDER BY canonical_name ASC, alias_raw ASC",
+             ORDER BY updated_at DESC, canonical_name ASC
+             LIMIT 300",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(CircleAliasEntry {
@@ -324,7 +507,8 @@ impl MetadataCache {
             "SELECT job_id, album_key, source_dir, status, target_dir,
                     tracks_written, tracks_duplicate, error_msg
              FROM checkpoints
-             ORDER BY updated_at DESC",
+             ORDER BY updated_at DESC
+             LIMIT 200",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(CheckpointRecord {
@@ -344,6 +528,725 @@ impl MetadataCache {
         }
         Ok(out)
     }
+
+    pub fn get_sync_cursor(&self, task_key: &str) -> Result<Option<SyncCursorRecord>> {
+        let rec = self
+            .conn
+            .query_row(
+                "SELECT task_key, provider, entity_kind, next_offset, total_count,
+                        inserted_items, duplicate_items, failed_pages, status,
+                        speed_per_sec, eta_seconds, last_error, started_at, updated_at
+                 FROM sync_cursors
+                 WHERE task_key = ?1",
+                params![task_key],
+                map_cursor_row,
+            )
+            .optional()?;
+        Ok(rec)
+    }
+
+    pub fn list_sync_cursors(&self) -> Result<Vec<SyncCursorRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_key, provider, entity_kind, next_offset, total_count,
+                    inserted_items, duplicate_items, failed_pages, status,
+                    speed_per_sec, eta_seconds, last_error, started_at, updated_at
+             FROM sync_cursors
+             ORDER BY task_key ASC",
+        )?;
+        let rows = stmt.query_map([], map_cursor_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_sync_cursor(&self, rec: &SyncCursorRecord) -> Result<()> {
+        let now = unix_now();
+        self.conn.execute(
+            "INSERT INTO sync_cursors (
+                task_key, provider, entity_kind, next_offset, total_count,
+                inserted_items, duplicate_items, failed_pages, status,
+                speed_per_sec, eta_seconds, last_error, started_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(task_key) DO UPDATE SET
+               next_offset = excluded.next_offset,
+               total_count = COALESCE(excluded.total_count, sync_cursors.total_count),
+               inserted_items = excluded.inserted_items,
+               duplicate_items = excluded.duplicate_items,
+               failed_pages = excluded.failed_pages,
+               status = excluded.status,
+               speed_per_sec = excluded.speed_per_sec,
+               eta_seconds = excluded.eta_seconds,
+               last_error = excluded.last_error,
+               updated_at = excluded.updated_at",
+            params![
+                rec.task_key,
+                rec.provider,
+                rec.entity_kind,
+                rec.next_offset as i64,
+                rec.total_count.map(|v| v as i64),
+                rec.inserted_items as i64,
+                rec.duplicate_items as i64,
+                rec.failed_pages as i64,
+                rec.status,
+                rec.speed_per_sec,
+                rec.eta_seconds.map(|v| v as i64),
+                rec.last_error,
+                rec.started_at,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically persist a page of circle aliases and advance the sync cursor.
+    pub fn commit_aliases_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        items: &[(String, Vec<String>, Option<String>)],
+        next_offset: u64,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_now();
+        let mut inserted = 0u64;
+        let mut dups = 0u64;
+
+        for (canonical, aliases, source_id) in items {
+            let canon = canonical.trim();
+            if canon.is_empty() {
+                continue;
+            }
+            let norm_canon = normalize_circle_key(canon);
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM circle_aliases WHERE alias_norm = ?1",
+                    params![norm_canon],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                dups += 1;
+            } else {
+                inserted += 1;
+            }
+
+            let mut all_raw: Vec<&str> = Vec::with_capacity(aliases.len() + 1);
+            all_raw.push(canon);
+            for a in aliases {
+                let t = a.trim();
+                if !t.is_empty() {
+                    all_raw.push(t);
+                }
+            }
+            for raw in all_raw {
+                let norm = normalize_circle_key(raw);
+                if norm.is_empty() {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO circle_aliases (
+                        alias_norm, alias_raw, canonical_name, source_provider,
+                        source_id, updated_at
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(alias_norm) DO UPDATE SET
+                       alias_raw = excluded.alias_raw,
+                       canonical_name = excluded.canonical_name,
+                       source_provider = excluded.source_provider,
+                       source_id = excluded.source_id,
+                       updated_at = excluded.updated_at
+                     WHERE circle_aliases.source_provider != 'manual'",
+                    params![norm, raw, canon, cursor.provider, source_id, now],
+                )?;
+            }
+        }
+
+        cursor.inserted_items += inserted;
+        cursor.duplicate_items += dups;
+        cursor.next_offset = next_offset;
+        cursor.updated_at = now;
+        write_cursor_in_tx(&tx, cursor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically persist a page of catalog songs and advance the sync cursor.
+    pub fn commit_songs_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        songs: &[CatalogSongInput],
+        next_offset: u64,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_now();
+        let mut inserted = 0u64;
+        let mut dups = 0u64;
+
+        for s in songs {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM catalog_songs WHERE provider = ?1 AND song_id = ?2",
+                    params![s.provider, s.song_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                dups += 1;
+            } else {
+                inserted += 1;
+            }
+            tx.execute(
+                "INSERT INTO catalog_songs (
+                    provider, song_id, title, artist, song_type, original_song_id,
+                    source_work, length_seconds, publish_date, source_url, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(provider, song_id) DO UPDATE SET
+                   title = excluded.title,
+                   artist = COALESCE(excluded.artist, catalog_songs.artist),
+                   song_type = COALESCE(excluded.song_type, catalog_songs.song_type),
+                   original_song_id = COALESCE(
+                       excluded.original_song_id, catalog_songs.original_song_id
+                   ),
+                   source_work = COALESCE(excluded.source_work, catalog_songs.source_work),
+                   length_seconds = COALESCE(
+                       excluded.length_seconds, catalog_songs.length_seconds
+                   ),
+                   publish_date = COALESCE(excluded.publish_date, catalog_songs.publish_date),
+                   source_url = COALESCE(excluded.source_url, catalog_songs.source_url),
+                   updated_at = excluded.updated_at",
+                params![
+                    s.provider,
+                    s.song_id,
+                    s.title,
+                    s.artist,
+                    s.song_type,
+                    s.original_song_id,
+                    s.source_work,
+                    s.length_seconds.map(i64::from),
+                    s.publish_date,
+                    s.source_url,
+                    now,
+                ],
+            )?;
+        }
+
+        cursor.inserted_items += inserted;
+        cursor.duplicate_items += dups;
+        cursor.next_offset = next_offset;
+        cursor.updated_at = now;
+        write_cursor_in_tx(&tx, cursor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically persist a batch of catalog albums + tracks (auto-joining original songs
+    /// already present in `catalog_songs`) and advance the sync cursor.
+    pub fn commit_albums_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        albums: &[CatalogAlbumInput],
+        next_offset: u64,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_now();
+        let mut inserted = 0u64;
+        let mut dups = 0u64;
+
+        for alb in albums {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM catalog_albums WHERE provider = ?1 AND album_id = ?2",
+                    params![alb.provider, alb.album_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                dups += 1;
+            } else {
+                inserted += 1;
+            }
+
+            if let Some(canon) = alb
+                .circle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let mut all_names: Vec<&str> = Vec::with_capacity(alb.circle_aliases.len() + 1);
+                all_names.push(canon);
+                for a in &alb.circle_aliases {
+                    let t = a.trim();
+                    if !t.is_empty() {
+                        all_names.push(t);
+                    }
+                }
+                for raw in all_names {
+                    let norm = normalize_circle_key(raw);
+                    if !norm.is_empty() {
+                        tx.execute(
+                            "INSERT INTO circle_aliases (
+                                alias_norm, alias_raw, canonical_name,
+                                source_provider, source_id, updated_at
+                             )
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                             ON CONFLICT(alias_norm) DO UPDATE SET
+                               canonical_name = excluded.canonical_name,
+                               updated_at = excluded.updated_at
+                             WHERE circle_aliases.source_provider != 'manual'",
+                            params![norm, raw, canon, alb.provider, alb.album_id, now],
+                        )?;
+                    }
+                }
+            }
+
+            let trk_count = alb.tracks.len() as i64;
+            tx.execute(
+                "INSERT INTO catalog_albums (
+                    provider, album_id, title, circle, album_artist, catalog_number,
+                    event_name, release_date, cover_url, track_count, source_url, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(provider, album_id) DO UPDATE SET
+                   title = excluded.title,
+                   circle = COALESCE(excluded.circle, catalog_albums.circle),
+                   album_artist = COALESCE(excluded.album_artist, catalog_albums.album_artist),
+                   catalog_number = COALESCE(
+                       excluded.catalog_number, catalog_albums.catalog_number
+                   ),
+                   event_name = COALESCE(excluded.event_name, catalog_albums.event_name),
+                   release_date = COALESCE(excluded.release_date, catalog_albums.release_date),
+                   cover_url = COALESCE(excluded.cover_url, catalog_albums.cover_url),
+                   track_count = CASE
+                       WHEN excluded.track_count > 0 THEN excluded.track_count
+                       ELSE catalog_albums.track_count
+                   END,
+                   source_url = COALESCE(excluded.source_url, catalog_albums.source_url),
+                   updated_at = excluded.updated_at",
+                params![
+                    alb.provider,
+                    alb.album_id,
+                    alb.title,
+                    alb.circle,
+                    alb.album_artist,
+                    alb.catalog_number,
+                    alb.event_name,
+                    alb.release_date,
+                    alb.cover_url,
+                    trk_count,
+                    alb.source_url,
+                    now,
+                ],
+            )?;
+
+            for trk in &alb.tracks {
+                let mut orig_title = trk.original_title.clone();
+                let mut orig_artist = trk.original_artist.clone();
+                let mut orig_work = trk.original_work.clone();
+                let mut orig_url = trk.original_url.clone();
+
+                if orig_title.is_none() {
+                    if let Some(ref oid) = trk.original_song_id {
+                        if let Some((t, a, w, u)) = tx
+                            .query_row(
+                                "SELECT title, artist, source_work, source_url
+                                 FROM catalog_songs
+                                 WHERE provider = ?1 AND song_id = ?2",
+                                params![alb.provider, oid],
+                                |r| {
+                                    Ok((
+                                        r.get::<_, String>(0)?,
+                                        r.get::<_, Option<String>>(1)?,
+                                        r.get::<_, Option<String>>(2)?,
+                                        r.get::<_, Option<String>>(3)?,
+                                    ))
+                                },
+                            )
+                            .optional()?
+                        {
+                            orig_title = Some(t);
+                            orig_artist = a;
+                            orig_work = w;
+                            orig_url = u;
+                        }
+                    }
+                }
+
+                tx.execute(
+                    "INSERT INTO catalog_tracks (
+                        provider, album_id, disc_number, track_number, title, artist,
+                        duration_seconds, song_id, original_song_id,
+                        original_title, original_artist, original_work, original_url
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT(provider, album_id, disc_number, track_number) DO UPDATE SET
+                       title = excluded.title,
+                       artist = COALESCE(excluded.artist, catalog_tracks.artist),
+                       duration_seconds = COALESCE(
+                           excluded.duration_seconds, catalog_tracks.duration_seconds
+                       ),
+                       song_id = COALESCE(excluded.song_id, catalog_tracks.song_id),
+                       original_song_id = COALESCE(
+                           excluded.original_song_id, catalog_tracks.original_song_id
+                       ),
+                       original_title = COALESCE(
+                           excluded.original_title, catalog_tracks.original_title
+                       ),
+                       original_artist = COALESCE(
+                           excluded.original_artist, catalog_tracks.original_artist
+                       ),
+                       original_work = COALESCE(
+                           excluded.original_work, catalog_tracks.original_work
+                       ),
+                       original_url = COALESCE(
+                           excluded.original_url, catalog_tracks.original_url
+                       )",
+                    params![
+                        alb.provider,
+                        alb.album_id,
+                        trk.disc_number as i64,
+                        trk.track_number as i64,
+                        trk.title,
+                        trk.artist,
+                        trk.duration_seconds.map(i64::from),
+                        trk.song_id,
+                        trk.original_song_id,
+                        orig_title,
+                        orig_artist,
+                        orig_work,
+                        orig_url,
+                    ],
+                )?;
+            }
+        }
+
+        cursor.inserted_items += inserted;
+        cursor.duplicate_items += dups;
+        cursor.next_offset = next_offset;
+        cursor.updated_at = now;
+        write_cursor_in_tx(&tx, cursor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persist a batch of tracks for existing Bangumi subjects and refresh `track_count`.
+    pub fn commit_tracks_only_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        tracks: &[(String, CatalogTrackInput)],
+        next_offset: u64,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_now();
+        let mut inserted = 0u64;
+        let mut dups = 0u64;
+        let mut touched_albums = std::collections::HashSet::new();
+
+        for (album_id, trk) in tracks {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM catalog_tracks
+                     WHERE provider = ?1 AND album_id = ?2
+                       AND disc_number = ?3 AND track_number = ?4",
+                    params![
+                        cursor.provider,
+                        album_id,
+                        trk.disc_number as i64,
+                        trk.track_number as i64
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                dups += 1;
+            } else {
+                inserted += 1;
+            }
+            tx.execute(
+                "INSERT INTO catalog_tracks (
+                    provider, album_id, disc_number, track_number, title,
+                    artist, duration_seconds
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(provider, album_id, disc_number, track_number) DO UPDATE SET
+                   title = excluded.title,
+                   duration_seconds = COALESCE(
+                       excluded.duration_seconds, catalog_tracks.duration_seconds
+                   )",
+                params![
+                    cursor.provider,
+                    album_id,
+                    trk.disc_number as i64,
+                    trk.track_number as i64,
+                    trk.title,
+                    trk.artist,
+                    trk.duration_seconds.map(i64::from),
+                ],
+            )?;
+            touched_albums.insert(album_id.as_str());
+        }
+
+        for aid in touched_albums {
+            tx.execute(
+                "UPDATE catalog_albums
+                 SET track_count = (
+                     SELECT COUNT(*) FROM catalog_tracks
+                     WHERE provider = ?1 AND album_id = ?2
+                 )
+                 WHERE provider = ?1 AND album_id = ?2",
+                params![cursor.provider, aid],
+            )?;
+        }
+
+        cursor.inserted_items += inserted;
+        cursor.duplicate_items += dups;
+        cursor.next_offset = next_offset;
+        cursor.updated_at = now;
+        write_cursor_in_tx(&tx, cursor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn has_catalog_album(&self, provider: &str, album_id: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM catalog_albums WHERE provider = ?1 AND album_id = ?2",
+                params![provider, album_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn catalog_summary(&self) -> Result<CatalogSummary> {
+        let (total_albums, with_circle, with_cat, with_date, with_cover, sum_tracks): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = self.conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(
+                    CASE WHEN circle IS NOT NULL AND circle != '' THEN 1 ELSE 0 END
+                ), 0),
+                COALESCE(SUM(
+                    CASE WHEN catalog_number IS NOT NULL AND catalog_number != '' THEN 1 ELSE 0 END
+                ), 0),
+                COALESCE(SUM(
+                    CASE WHEN release_date IS NOT NULL AND release_date != '' THEN 1 ELSE 0 END
+                ), 0),
+                COALESCE(SUM(
+                    CASE WHEN cover_url IS NOT NULL AND cover_url != '' THEN 1 ELSE 0 END
+                ), 0),
+                COALESCE(SUM(track_count), 0)
+             FROM catalog_albums",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )?;
+
+        let (total_tracks, with_lineage): (i64, i64) = self.conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(
+                    CASE WHEN original_title IS NOT NULL AND original_title != '' THEN 1 ELSE 0 END
+                ), 0)
+             FROM catalog_tracks",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+
+        let total_original_songs: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM catalog_songs", [], |r| r.get(0))?;
+        let total_circle_aliases: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM circle_aliases", [], |r| r.get(0))?;
+
+        let pct = |num: i64, den: i64| -> f64 {
+            if den <= 0 {
+                0.0
+            } else {
+                ((num as f64 / den as f64) * 1000.0).round() / 10.0
+            }
+        };
+
+        let avg_tracks = if total_albums <= 0 {
+            0.0
+        } else {
+            ((sum_tracks.max(total_tracks) as f64 / total_albums as f64) * 10.0).round() / 10.0
+        };
+
+        Ok(CatalogSummary {
+            total_albums: total_albums as u64,
+            total_tracks: total_tracks as u64,
+            total_original_songs: total_original_songs as u64,
+            total_circle_aliases: total_circle_aliases as u64,
+            circle_non_empty_pct: pct(with_circle, total_albums),
+            catalog_no_non_empty_pct: pct(with_cat, total_albums),
+            release_date_non_empty_pct: pct(with_date, total_albums),
+            cover_non_empty_pct: pct(with_cover, total_albums),
+            avg_tracks_per_album: avg_tracks,
+            tracks_with_lineage: with_lineage as u64,
+            lineage_pct: pct(with_lineage, total_tracks),
+        })
+    }
+
+    pub fn query_catalog_albums(
+        &self,
+        provider: Option<&str>,
+        keyword: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
+        let p_filter = provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let kw = keyword
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let like_pat = format!("%{kw}%");
+
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM catalog_albums
+             WHERE (?1 = '' OR provider = ?1)
+               AND (?2 = '' OR title LIKE ?3 OR circle LIKE ?3 OR catalog_number LIKE ?3)",
+            params![p_filter, kw, like_pat],
+            |r| r.get(0),
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT provider, album_id, title, circle, album_artist, catalog_number,
+                    event_name, release_date, cover_url, track_count, source_url
+             FROM catalog_albums
+             WHERE (?1 = '' OR provider = ?1)
+               AND (?2 = '' OR title LIKE ?3 OR circle LIKE ?3 OR catalog_number LIKE ?3)
+             ORDER BY updated_at DESC, album_id DESC
+             LIMIT ?4 OFFSET ?5",
+        )?;
+
+        let rows = stmt.query_map(
+            params![p_filter, kw, like_pat, limit.min(200) as i64, offset as i64],
+            |r| {
+                Ok(CatalogAlbumRow {
+                    provider: r.get(0)?,
+                    album_id: r.get(1)?,
+                    title: r.get(2)?,
+                    circle: r.get(3)?,
+                    album_artist: r.get(4)?,
+                    catalog_number: r.get(5)?,
+                    event_name: r.get(6)?,
+                    release_date: r.get(7)?,
+                    cover_url: r.get(8)?,
+                    track_count: r.get::<_, i64>(9)? as u32,
+                    source_url: r.get(10)?,
+                })
+            },
+        )?;
+
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row?);
+        }
+        Ok((total as u64, list))
+    }
+
+    pub fn get_catalog_album_tracks(
+        &self,
+        provider: &str,
+        album_id: &str,
+    ) -> Result<Vec<CatalogTrackRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT disc_number, track_number, title, artist, duration_seconds,
+                    original_title, original_artist, original_work, original_url
+             FROM catalog_tracks
+             WHERE provider = ?1 AND album_id = ?2
+             ORDER BY disc_number ASC, track_number ASC",
+        )?;
+        let rows = stmt.query_map(params![provider, album_id], |r| {
+            Ok(CatalogTrackRow {
+                disc_number: r.get::<_, i64>(0)? as u32,
+                track_number: r.get::<_, i64>(1)? as u32,
+                title: r.get(2)?,
+                artist: r.get(3)?,
+                duration_seconds: r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
+                original_title: r.get(5)?,
+                original_artist: r.get(6)?,
+                original_work: r.get(7)?,
+                original_url: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+fn map_cursor_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncCursorRecord> {
+    Ok(SyncCursorRecord {
+        task_key: r.get(0)?,
+        provider: r.get(1)?,
+        entity_kind: r.get(2)?,
+        next_offset: r.get::<_, i64>(3)? as u64,
+        total_count: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+        inserted_items: r.get::<_, i64>(5)? as u64,
+        duplicate_items: r.get::<_, i64>(6)? as u64,
+        failed_pages: r.get::<_, i64>(7)? as u64,
+        status: r.get(8)?,
+        speed_per_sec: r.get(9)?,
+        eta_seconds: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
+        last_error: r.get(11)?,
+        started_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
+fn write_cursor_in_tx(tx: &rusqlite::Transaction<'_>, rec: &SyncCursorRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_cursors (
+            task_key, provider, entity_kind, next_offset, total_count,
+            inserted_items, duplicate_items, failed_pages, status,
+            speed_per_sec, eta_seconds, last_error, started_at, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(task_key) DO UPDATE SET
+           next_offset = excluded.next_offset,
+           total_count = COALESCE(excluded.total_count, sync_cursors.total_count),
+           inserted_items = excluded.inserted_items,
+           duplicate_items = excluded.duplicate_items,
+           failed_pages = excluded.failed_pages,
+           status = excluded.status,
+           speed_per_sec = excluded.speed_per_sec,
+           eta_seconds = excluded.eta_seconds,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at",
+        params![
+            rec.task_key,
+            rec.provider,
+            rec.entity_kind,
+            rec.next_offset as i64,
+            rec.total_count.map(|v| v as i64),
+            rec.inserted_items as i64,
+            rec.duplicate_items as i64,
+            rec.failed_pages as i64,
+            rec.status,
+            rec.speed_per_sec,
+            rec.eta_seconds.map(|v| v as i64),
+            rec.last_error,
+            rec.started_at,
+            rec.updated_at,
+        ],
+    )?;
+    Ok(())
 }
 
 /// Normalize a doujin circle / artist alias for collision-free matching:

@@ -313,24 +313,84 @@
     <div class="topbar-left">
       <span class="brand">doujin-music-archiver</span>
       <div class="tabs">
-        <button class="tab-btn active" data-tab="tracks">曲目归档表</button>
+        <button class="tab-btn active" data-tab="catalog">全量曲库与采集</button>
+        <button class="tab-btn" data-tab="tracks">抓轨归档表</button>
         <button class="tab-btn" data-tab="aliases">社团别名库</button>
-        <button class="tab-btn" data-tab="checkpoints">断点台账</button>
+        <button class="tab-btn" data-tab="checkpoints">归档断点</button>
       </div>
       <div class="kpis" id="kpiBar"></div>
     </div>
     <div class="topbar-right">
+      <label class="muted" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+        <input type="checkbox" id="chkAutoRefresh" checked /> 5s自动刷新
+      </label>
       <button class="btn" id="btnPlan">刷新计划 (Plan)</button>
       <button class="btn primary" id="btnApply">执行无损归档 (Apply)</button>
     </div>
   </header>
 
   <div class="toolbar">
-    <input class="search-input" id="searchInput" placeholder="筛选曲目 / 原曲 / 社团 / 盘号..." />
+    <div style="display:flex;align-items:center;gap:8px">
+      <select class="search-input" id="providerFilter" style="width:128px">
+        <option value="">全部数据源</option>
+        <option value="touhoudb">TouhouDB</option>
+        <option value="utaitedb">UtaiteDB</option>
+        <option value="bangumi">Bangumi</option>
+        <option value="vocadb">VocaDB</option>
+      </select>
+      <input class="search-input" id="searchInput" placeholder="检索专辑 / 社团 / 盘号 / 曲目..." />
+    </div>
     <div class="status-toast" id="statusToast">就绪</div>
   </div>
 
-  <div class="table-wrap" id="panelTracks">
+  <div id="panelCatalog">
+    <div class="table-wrap" style="margin-bottom: 10px">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 19%">采集分片任务</th>
+            <th style="width: 10%">状态</th>
+            <th style="width: 22%">当前进度 (游标 / 总数)</th>
+            <th style="width: 11%">已入库</th>
+            <th style="width: 11%">重复跳过</th>
+            <th style="width: 8%">失败页</th>
+            <th style="width: 9%">速度</th>
+            <th style="width: 10%">预计剩余 (ETA)</th>
+          </tr>
+        </thead>
+        <tbody id="syncTbody"></tbody>
+      </table>
+    </div>
+
+    <div class="toolbar" style="padding-top:0;padding-bottom:6px">
+      <div class="kpis" id="completenessBar" style="flex-wrap:wrap"></div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="muted" id="catPageInfo">0 / 0</span>
+        <button class="btn" id="btnCatPrev">上一页</button>
+        <button class="btn" id="btnCatNext">下一页</button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 86px">数据源</th>
+            <th style="width: 116px">盘号</th>
+            <th style="width: 28%">专辑名称</th>
+            <th style="width: 18%">社团 / 厂牌</th>
+            <th style="width: 70px">曲目数</th>
+            <th style="width: 98px">发售日期</th>
+            <th style="width: 14%">展会</th>
+            <th style="width: 62px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="catalogTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="table-wrap hidden" id="panelTracks">
     <table>
       <thead>
         <tr>
@@ -389,7 +449,8 @@
 
   <script>
     let STATE = null;
-    let ACTIVE_TAB = "tracks";
+    let ACTIVE_TAB = "catalog";
+    let CAT_PAGE = { offset: 0, limit: 50, total: 0, items: [] };
 
     const esc = (s) => String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -404,37 +465,179 @@
       return `${String(m).padStart(2, "0")}:${sec}`;
     };
 
+    const fmtEta = (s) => {
+      if (s == null) return "—";
+      if (s <= 0) return "0s";
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      if (m < 60) return `${m}m${rem}s`;
+      return `${Math.floor(m / 60)}h${m % 60}m`;
+    };
+
     async function loadState(msg) {
       const r = await fetch("/api/state");
       STATE = await r.json();
+      await loadCatalogPage();
       renderAll();
       if (msg) document.getElementById("statusToast").textContent = msg;
     }
 
+    async function loadCatalogPage() {
+      const prov = encodeURIComponent(document.getElementById("providerFilter").value);
+      const q = encodeURIComponent(document.getElementById("searchInput").value.trim());
+      const r = await fetch(
+        `/api/catalog?provider=${prov}&q=${q}&limit=${CAT_PAGE.limit}&offset=${CAT_PAGE.offset}`
+      );
+      CAT_PAGE = await r.json();
+    }
+
     function renderAll() {
       if (!STATE) return;
-      const sum = STATE.plan ? STATE.plan.summary : {
-        total_albums: 0, total_tracks: 0, mojibake_repaired_items: 0, original_lineage_tracks: 0
+      const cs = STATE.catalog_summary || {
+        total_albums: 0, total_tracks: 0, total_original_songs: 0, total_circle_aliases: 0,
+        circle_non_empty_pct: 0, catalog_no_non_empty_pct: 0, release_date_non_empty_pct: 0,
+        cover_non_empty_pct: 0, avg_tracks_per_album: 0, tracks_with_lineage: 0, lineage_pct: 0
       };
-      const rep = STATE.last_report;
-      const written = rep ? rep.written_tracks : STATE.archived_track_count;
-      const dups = rep ? rep.duplicates : 0;
-      const fails = rep ? rep.failures : 0;
+      const sum = STATE.plan ? STATE.plan.summary : { total_tracks: 0 };
+      const written = STATE.last_report ? STATE.last_report.written_tracks : STATE.archived_track_count;
 
       document.getElementById("kpiBar").innerHTML = [
-        `<span class="kpi">专辑 <b>${sum.total_albums}</b></span>`,
-        `<span class="kpi">曲目 <b>${sum.total_tracks}</b></span>`,
-        `<span class="kpi">原曲溯源 <b>${sum.original_lineage_tracks}</b></span>`,
-        `<span class="kpi">乱码修复 <b>${sum.mojibake_repaired_items}</b></span>`,
-        `<span class="kpi ok">已落盘 <b>${written}</b></span>`,
-        `<span class="kpi">重复跳过 <b>${dups}</b></span>`,
-        `<span class="kpi">失败 <b>${fails}</b></span>`,
-        `<span class="kpi" title="SQLite HTTP缓存=${STATE.cache_stats.http_entries}">别名库 <b>${STATE.cache_stats.circle_aliases}</b></span>`
+        `<span class="kpi ok">全库专辑 <b>${cs.total_albums.toLocaleString()}</b></span>`,
+        `<span class="kpi">全库分轨 <b>${cs.total_tracks.toLocaleString()}</b></span>`,
+        `<span class="kpi">原曲库 <b>${cs.total_original_songs.toLocaleString()}</b></span>`,
+        `<span class="kpi">社团别名 <b>${cs.total_circle_aliases.toLocaleString()}</b></span>`,
+        `<span class="kpi">本地归档 <b>${written}/${sum.total_tracks}</b></span>`
       ].join("");
 
+      document.getElementById("completenessBar").innerHTML = [
+        `<span class="kpi">字段完整性 · 社团 <b>${cs.circle_non_empty_pct}%</b></span>`,
+        `<span class="kpi">盘号 <b>${cs.catalog_no_non_empty_pct}%</b></span>`,
+        `<span class="kpi">日期 <b>${cs.release_date_non_empty_pct}%</b></span>`,
+        `<span class="kpi">封面 <b>${cs.cover_non_empty_pct}%</b></span>`,
+        `<span class="kpi">均轨/碟 <b>${cs.avg_tracks_per_album}</b></span>`,
+        `<span class="kpi">原曲溯源曲目 <b>${cs.tracks_with_lineage.toLocaleString()} (${cs.lineage_pct}%)</b></span>`
+      ].join("");
+
+      renderSyncTable();
+      renderCatalogTable();
       renderTracks();
       renderAliases();
       renderCheckpoints();
+    }
+
+    function renderSyncTable() {
+      const tbody = document.getElementById("syncTbody");
+      const list = STATE.sync_cursors || [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="muted">暂无后台采集游标记录</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = list.map((c) => {
+        const tot = c.total_count || 0;
+        const pct = tot > 0 ? Math.min(100, ((c.next_offset / tot) * 100)).toFixed(1) + "%" : "—";
+        const cls = c.status === "completed"
+          ? "tag-ok"
+          : (c.status === "running" || c.status === "downloading_archive" ? "tag-info" : "tag-warn");
+        return `
+          <tr title="${esc(c.last_error || '')}">
+            <td class="mono" style="font-weight:600">${esc(c.task_key)}</td>
+            <td><span class="tag ${cls}" style="margin-left:0">${esc(c.status)}</span></td>
+            <td class="mono">${c.next_offset.toLocaleString()} / ${tot ? tot.toLocaleString() : "?"} (${pct})</td>
+            <td>${c.inserted_items.toLocaleString()}</td>
+            <td>${c.duplicate_items.toLocaleString()}</td>
+            <td>${c.failed_pages}</td>
+            <td class="mono">${c.speed_per_sec ? c.speed_per_sec + "/s" : "—"}</td>
+            <td class="mono">${fmtEta(c.eta_seconds)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function renderCatalogTable() {
+      const tbody = document.getElementById("catalogTbody");
+      const items = CAT_PAGE.items || [];
+      const start = CAT_PAGE.total ? CAT_PAGE.offset + 1 : 0;
+      const end = Math.min(CAT_PAGE.offset + items.length, CAT_PAGE.total);
+      document.getElementById("catPageInfo").textContent =
+        `${start}-${end} / 共 ${CAT_PAGE.total.toLocaleString()} 张`;
+      document.getElementById("btnCatPrev").disabled = CAT_PAGE.offset <= 0;
+      document.getElementById("btnCatNext").disabled = CAT_PAGE.offset + CAT_PAGE.limit >= CAT_PAGE.total;
+
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="muted">曲库正在同步或当前筛选无结果</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items.map((alb, idx) => `
+        <tr data-cat-idx="${idx}">
+          <td><span class="tag tag-info" style="margin-left:0">${esc(alb.provider)}</span></td>
+          <td class="mono muted">${esc(alb.catalog_number || "—")}</td>
+          <td title="${esc(alb.title)}"><span class="track-title">${esc(alb.title)}</span></td>
+          <td title="${esc(alb.album_artist || alb.circle || '')}">${esc(alb.circle || alb.album_artist || "—")}</td>
+          <td class="mono">${alb.track_count}</td>
+          <td class="mono muted">${esc(alb.release_date || "—")}</td>
+          <td class="muted" title="${esc(alb.event_name || '')}">${esc(alb.event_name || "—")}</td>
+          <td><button class="btn-link" data-cat-idx="${idx}">详情</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function openCatalogDrawer(idx) {
+      const alb = CAT_PAGE.items[idx];
+      if (!alb) return;
+      document.getElementById("drawerTitle").textContent =
+        `${alb.catalog_number ? "[" + alb.catalog_number + "] " : ""}${alb.title}`;
+      const r = await fetch(
+        `/api/catalog/tracks?provider=${encodeURIComponent(alb.provider)}&album_id=${encodeURIComponent(alb.album_id)}`
+      );
+      const tracks = await r.json();
+      const coverHtml = alb.cover_url
+        ? `<img class="cover-img" src="${esc(alb.cover_url)}" alt="cover" referrerpolicy="no-referrer" />`
+        : `<div class="cover-img" style="display:flex;align-items:center;justify-content:center;color:#64748b;font-size:11px">无封面</div>`;
+
+      const kv = (rows) => `<div class="kv-grid">${rows.map(([k, v]) =>
+        `<div class="kv-row"><div class="kv-k">${esc(k)}</div><div class="kv-v">${v}</div></div>`
+      ).join("")}</div>`;
+
+      const trkRows = tracks.length
+        ? tracks.map((t) => {
+            const orig = t.original_title
+              ? `<div class="muted" style="font-size:11px">↳ 原曲: ${esc(t.original_title)}${t.original_artist ? " · " + esc(t.original_artist) : ""}${t.original_work ? " (" + esc(t.original_work) + ")" : ""}</div>`
+              : "";
+            return `<div class="kv-row" style="grid-template-columns:46px 1fr">
+              <div class="kv-k mono">${t.disc_number}-${String(t.track_number).padStart(2, "0")}</div>
+              <div class="kv-v"><div>${esc(t.title)}</div>${orig}</div>
+            </div>`;
+          }).join("")
+        : `<div class="kv-row"><div class="kv-k">—</div><div class="kv-v muted">暂无分轨明细</div></div>`;
+
+      document.getElementById("drawerBody").innerHTML = `
+        <div class="media-box">
+          ${coverHtml}
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:13px">${esc(alb.title)}</div>
+            <div class="muted">${esc(alb.circle || alb.album_artist || "—")}</div>
+            ${alb.source_url ? `<a href="${esc(alb.source_url)}" target="_blank" rel="noreferrer">打开源站条目 ↗</a>` : ""}
+          </div>
+        </div>
+        <div>
+          <div class="section-title">专辑元数据 (${esc(alb.provider)})</div>
+          ${kv([
+            ["社团 / 厂牌", esc(alb.circle || "—")],
+            ["艺术家", esc(alb.album_artist || "—")],
+            ["盘号", `<span class="mono">${esc(alb.catalog_number || "—")}</span>`],
+            ["发售日 / 展会", esc([alb.release_date, alb.event_name].filter(Boolean).join(" · ") || "—")],
+            ["曲目总数", String(tracks.length || alb.track_count)]
+          ])}
+        </div>
+        <div>
+          <div class="section-title">分轨与原曲溯源列表</div>
+          <div class="kv-grid">${trkRows}</div>
+        </div>
+      `;
+
+      document.getElementById("drawerBackdrop").classList.add("open");
+      document.getElementById("detailDrawer").classList.add("open");
     }
 
     function renderTracks() {
@@ -632,6 +835,11 @@
       document.getElementById("detailDrawer").classList.remove("open");
     }
 
+    document.getElementById("catalogTbody").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-cat-idx]");
+      if (!tr) return;
+      openCatalogDrawer(Number(tr.dataset.catIdx));
+    });
     document.getElementById("tracksTbody").addEventListener("click", (e) => {
       const tr = e.target.closest("tr[data-a]");
       if (!tr) return;
@@ -640,18 +848,50 @@
     document.getElementById("btnCloseDrawer").onclick = closeDrawer;
     document.getElementById("drawerBackdrop").onclick = closeDrawer;
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
-    document.getElementById("searchInput").oninput = renderTracks;
+
+    let searchTimer = null;
+    document.getElementById("searchInput").oninput = () => {
+      renderTracks();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async () => {
+        CAT_PAGE.offset = 0;
+        await loadCatalogPage();
+        renderCatalogTable();
+      }, 220);
+    };
+    document.getElementById("providerFilter").onchange = async () => {
+      CAT_PAGE.offset = 0;
+      await loadCatalogPage();
+      renderCatalogTable();
+    };
+    document.getElementById("btnCatPrev").onclick = async () => {
+      CAT_PAGE.offset = Math.max(0, CAT_PAGE.offset - CAT_PAGE.limit);
+      await loadCatalogPage();
+      renderCatalogTable();
+    };
+    document.getElementById("btnCatNext").onclick = async () => {
+      CAT_PAGE.offset += CAT_PAGE.limit;
+      await loadCatalogPage();
+      renderCatalogTable();
+    };
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         ACTIVE_TAB = btn.dataset.tab;
+        document.getElementById("panelCatalog").classList.toggle("hidden", ACTIVE_TAB !== "catalog");
         document.getElementById("panelTracks").classList.toggle("hidden", ACTIVE_TAB !== "tracks");
         document.getElementById("panelAliases").classList.toggle("hidden", ACTIVE_TAB !== "aliases");
         document.getElementById("panelCheckpoints").classList.toggle("hidden", ACTIVE_TAB !== "checkpoints");
       };
     });
+
+    setInterval(() => {
+      if (document.getElementById("chkAutoRefresh").checked) {
+        loadState();
+      }
+    }, 5000);
 
     document.getElementById("btnPlan").onclick = async () => {
       const btn = document.getElementById("btnPlan");

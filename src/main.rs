@@ -8,6 +8,7 @@ use doujin_music_archiver::models::{ArchivePlan, OutputAudioFormat, ProviderKind
 use doujin_music_archiver::planner::{build_archive_plan, PlanOptions};
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints};
 use doujin_music_archiver::server::{run_web_server, ServerConfig};
+use doujin_music_archiver::sync::{run_full_catalog_sync, SyncOptions};
 use std::fs;
 use std::path::PathBuf;
 
@@ -148,6 +149,29 @@ enum Commands {
         /// External ffmpeg binary name or path
         #[arg(long, default_value = "ffmpeg")]
         ffmpeg_bin: String,
+    },
+
+    /// Incrementally sync full metadata catalogs into local SQLite with exact offset resume
+    Sync {
+        /// Comma-separated providers to sync: touhoudb,utaitedb,vocadb,bangumi
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "touhoudb,utaitedb,bangumi,vocadb"
+        )]
+        providers: Vec<ProviderKind>,
+
+        /// Polite delay between paginated API requests in milliseconds
+        #[arg(long, default_value_t = 250)]
+        page_delay_ms: u64,
+
+        /// Optional GitHub Release mirror prefix for Bangumi official Archive dump
+        #[arg(long, default_value = "https://gh-proxy.com")]
+        bangumi_mirror: String,
+
+        /// Optional page limit per shard (omit for unlimited full-catalog sync)
+        #[arg(long)]
+        max_pages: Option<u64>,
     },
 }
 
@@ -324,6 +348,37 @@ fn main() -> Result<()> {
                 bgm_token: cli.bgm_token,
             };
             run_web_server(&bind, cfg)?;
+        }
+
+        Commands::Sync {
+            providers,
+            page_delay_ms,
+            bangumi_mirror,
+            max_pages,
+        } => {
+            drop(cache);
+            let sync_opts = SyncOptions {
+                cache_db: cli.cache_db.clone(),
+                providers,
+                endpoints,
+                bangumi_token: cli.bgm_token,
+                bangumi_mirror_prefix: bangumi_mirror,
+                page_delay_ms,
+                max_pages_per_task: max_pages,
+            };
+            run_full_catalog_sync(&sync_opts)?;
+            let cache_after = MetadataCache::open(&cli.cache_db)?;
+            let sum = cache_after.catalog_summary()?;
+            println!("| Albums | Tracks | Original Songs | Aliases | Lineage Tracks |");
+            println!("| ---: | ---: | ---: | ---: | ---: |");
+            println!(
+                "| {} | {} | {} | {} | {} |",
+                sum.total_albums,
+                sum.total_tracks,
+                sum.total_original_songs,
+                sum.total_circle_aliases,
+                sum.tracks_with_lineage
+            );
         }
     }
 

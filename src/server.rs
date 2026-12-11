@@ -53,6 +53,8 @@ struct UiStatePayload<'a> {
     track_exists: HashMap<String, bool>,
     cover_exists: HashMap<String, bool>,
     cache_stats: crate::cache::CacheStats,
+    catalog_summary: crate::cache::CatalogSummary,
+    sync_cursors: Vec<crate::cache::SyncCursorRecord>,
     circle_aliases: Vec<crate::cache::CircleAliasEntry>,
     checkpoints: Vec<crate::cache::CheckpointRecord>,
 }
@@ -192,6 +194,8 @@ fn handle_connection(
                 track_exists,
                 cover_exists,
                 cache_stats: cache.stats()?,
+                catalog_summary: cache.catalog_summary()?,
+                sync_cursors: cache.list_sync_cursors()?,
                 circle_aliases: cache.list_circle_aliases()?,
                 checkpoints: cache.list_checkpoints()?,
             };
@@ -321,6 +325,46 @@ fn handle_connection(
                 write_json_error(&mut stream, 404, "archived track not found")?;
             }
         }
+        ("GET", "/api/catalog") => {
+            let cache = MetadataCache::open(&cfg.cache_db)?;
+            let prov = query.get("provider").map(String::as_str);
+            let kw = query.get("q").map(String::as_str);
+            let limit: usize = query
+                .get("limit")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(50);
+            let offset: usize = query
+                .get("offset")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let (total, items) = cache.query_catalog_albums(prov, kw, limit, offset)?;
+            let payload = json!({
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "items": items,
+            })
+            .to_string();
+            write_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.as_bytes(),
+            )?;
+        }
+        ("GET", "/api/catalog/tracks") => {
+            let cache = MetadataCache::open(&cfg.cache_db)?;
+            let prov = query.get("provider").map(String::as_str).unwrap_or("");
+            let aid = query.get("album_id").map(String::as_str).unwrap_or("");
+            let tracks = cache.get_catalog_album_tracks(prov, aid)?;
+            let payload = serde_json::to_string(&tracks)?;
+            write_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.as_bytes(),
+            )?;
+        }
         _ => {
             write_json_error(&mut stream, 404, "not found")?;
         }
@@ -442,7 +486,33 @@ fn parse_query(q: &str) -> HashMap<String, String> {
             continue;
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(k.to_string(), v.to_string());
+        map.insert(percent_decode(k), percent_decode(v));
     }
     map
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
