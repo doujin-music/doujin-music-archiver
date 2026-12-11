@@ -17,6 +17,6 @@ M3 / Comiket 同人音乐碟与动画角色歌抓轨后普遍存在 Shift-JIS �
 不依赖 `thcdb`，直接对接公开标准元数据链（`VocaDB / TouhouDB / UtaiteDB` REST API + `MusicBrainz / AcoustID` + `VGMdb` + `Bangumi API v0`），自建本地 SQLite 缓存：先输出非破坏式整理计划（Dry-Run JSON），确认后将乱码转码、CUE 无损切分、封面与原曲关联标签写入新目标目录（绝不覆盖原始抓轨包）。
 
 ## 验收标准 (Acceptance Criteria)
-- [ ] 核心链路最小可用原型（MVP）实现并通过本地自测
-- [ ] 关键逻辑具备自动化单元测试（`node --test` / 对应语言测试框架）
-- [ ] 无硬编码凭据或敏感信息泄露
+- [x] 核心链路最小可用原型（MVP）实现并通过本地自测
+- [x] 关键逻辑具备自动化单元测试（`cargo test`）
+- [x] 无硬编码凭据或敏感信息泄露

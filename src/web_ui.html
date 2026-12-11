@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>doujin-music-archiver</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --panel: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --ok-bg: #dcfce7;
+      --ok-fg: #166534;
+      --warn-bg: #fef3c7;
+      --warn-fg: #92400e;
+      --info-bg: #eff6ff;
+      --info-fg: #1e40af;
+      --row-hover: #f1f5f9;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 12px;
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.4;
+      overflow-x: hidden;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      height: 44px;
+      padding: 0 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tabs {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      overflow: hidden;
+      background: #f1f5f9;
+    }
+    .tab-btn {
+      border: 0;
+      background: transparent;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn.active {
+      background: var(--panel);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    .kpis {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .kpi {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid var(--border);
+    }
+    .kpi b { font-weight: 600; color: var(--text); }
+    .kpi.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: #bbf7d0; }
+    .btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #f8fafc; }
+    .btn.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--primary-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-link {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      color: var(--primary);
+      cursor: pointer;
+    }
+    .btn-link:hover { background: var(--info-bg); }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      gap: 10px;
+    }
+    .search-input {
+      height: 28px;
+      width: 280px;
+      padding: 0 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      font-size: 12px;
+      background: var(--panel);
+    }
+    .status-toast {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .table-wrap {
+      margin: 0 14px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    th, td {
+      height: 33px;
+      padding: 0 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 12px;
+    }
+    th {
+      background: #f8fafc;
+      color: #475569;
+      font-weight: 600;
+      font-size: 12px;
+    }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover { background: var(--row-hover); }
+    tbody tr:last-child td { border-bottom: 0; }
+    .track-title { font-size: 13px; font-weight: 500; color: var(--text); }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      line-height: 16px;
+      padding: 0 5px;
+      border-radius: 3px;
+      margin-left: 5px;
+      vertical-align: middle;
+    }
+    .tag-info { background: var(--info-bg); color: var(--info-fg); }
+    .tag-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .tag-ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .tag-muted { background: #f1f5f9; color: var(--muted); }
+    .muted { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+
+    /* Right in-place Drawer */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+      z-index: 30;
+    }
+    .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 430px;
+      max-width: 92vw;
+      height: 100vh;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      box-shadow: -6px 0 24px rgba(15, 23, 42, 0.08);
+      transform: translateX(100%);
+      transition: transform 0.16s ease;
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .drawer-body {
+      padding: 12px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .media-box {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f8fafc;
+    }
+    .cover-img {
+      width: 64px;
+      height: 64px;
+      border-radius: 4px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+      background: #e2e8f0;
+      flex-shrink: 0;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .kv-grid {
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    .kv-row {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .kv-row:last-child { border-bottom: 0; }
+    .kv-k {
+      padding: 5px 8px;
+      background: #f8fafc;
+      color: var(--muted);
+      border-right: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .kv-v {
+      padding: 5px 8px;
+      word-break: break-all;
+    }
+    .alias-form {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .alias-form input {
+      flex: 1;
+      height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    audio { width: 100%; height: 30px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand">doujin-music-archiver</span>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tracks">曲目归档表</button>
+        <button class="tab-btn" data-tab="aliases">社团别名库</button>
+        <button class="tab-btn" data-tab="checkpoints">断点台账</button>
+      </div>
+      <div class="kpis" id="kpiBar"></div>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" id="btnPlan">刷新计划 (Plan)</button>
+      <button class="btn primary" id="btnApply">执行无损归档 (Apply)</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <input class="search-input" id="searchInput" placeholder="筛选曲目 / 原曲 / 社团 / 盘号..." />
+    <div class="status-toast" id="statusToast">就绪</div>
+  </div>
+
+  <div class="table-wrap" id="panelTracks">
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 54px">#</th>
+          <th style="width: 22%">曲目名称</th>
+          <th style="width: 24%">原曲溯源</th>
+          <th style="width: 15%">社团 (归一主名)</th>
+          <th style="width: 16%">专辑 / 盘号</th>
+          <th style="width: 110px">切分模式</th>
+          <th style="width: 76px">状态</th>
+          <th style="width: 62px">操作</th>
+        </tr>
+      </thead>
+      <tbody id="tracksTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap hidden" id="panelAliases">
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 28%">社团归一标准名</th>
+          <th style="width: 34%">异体字 / 罗马音 / 假名别名</th>
+          <th style="width: 24%">归一化键 (Key)</th>
+          <th style="width: 14%">来源</th>
+        </tr>
+      </thead>
+      <tbody id="aliasesTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap hidden" id="panelCheckpoints">
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 16%">任务 ID</th>
+          <th style="width: 14%">专辑键</th>
+          <th style="width: 10%">状态</th>
+          <th style="width: 90px">已写入</th>
+          <th style="width: 90px">重复跳过</th>
+          <th>目标归档目录</th>
+        </tr>
+      </thead>
+      <tbody id="checkpointsTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="detailDrawer">
+    <div class="drawer-head">
+      <div class="drawer-title" id="drawerTitle">详情</div>
+      <button class="btn" id="btnCloseDrawer">关闭</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <script>
+    let STATE = null;
+    let ACTIVE_TAB = "tracks";
+
+    const esc = (s) => String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+    const fmtSec = (s) => {
+      if (s == null) return "EOF";
+      const m = Math.floor(s / 60);
+      const sec = (s % 60).toFixed(2).padStart(5, "0");
+      return `${String(m).padStart(2, "0")}:${sec}`;
+    };
+
+    async function loadState(msg) {
+      const r = await fetch("/api/state");
+      STATE = await r.json();
+      renderAll();
+      if (msg) document.getElementById("statusToast").textContent = msg;
+    }
+
+    function renderAll() {
+      if (!STATE) return;
+      const sum = STATE.plan ? STATE.plan.summary : {
+        total_albums: 0, total_tracks: 0, mojibake_repaired_items: 0, original_lineage_tracks: 0
+      };
+      const rep = STATE.last_report;
+      const written = rep ? rep.written_tracks : STATE.archived_track_count;
+      const dups = rep ? rep.duplicates : 0;
+      const fails = rep ? rep.failures : 0;
+
+      document.getElementById("kpiBar").innerHTML = [
+        `<span class="kpi">专辑 <b>${sum.total_albums}</b></span>`,
+        `<span class="kpi">曲目 <b>${sum.total_tracks}</b></span>`,
+        `<span class="kpi">原曲溯源 <b>${sum.original_lineage_tracks}</b></span>`,
+        `<span class="kpi">乱码修复 <b>${sum.mojibake_repaired_items}</b></span>`,
+        `<span class="kpi ok">已落盘 <b>${written}</b></span>`,
+        `<span class="kpi">重复跳过 <b>${dups}</b></span>`,
+        `<span class="kpi">失败 <b>${fails}</b></span>`,
+        `<span class="kpi" title="SQLite HTTP缓存=${STATE.cache_stats.http_entries}">别名库 <b>${STATE.cache_stats.circle_aliases}</b></span>`
+      ].join("");
+
+      renderTracks();
+      renderAliases();
+      renderCheckpoints();
+    }
+
+    function renderTracks() {
+      const tbody = document.getElementById("tracksTbody");
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      if (!STATE.plan || !STATE.plan.albums.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="muted">暂无归档计划，点击右上角「刷新计划」扫描抓轨目录</td></tr>`;
+        return;
+      }
+
+      const rows = [];
+      STATE.plan.albums.forEach((alb, aIdx) => {
+        const cueFixed = alb.cue_detected_encoding && alb.cue_detected_encoding.toUpperCase() !== "UTF-8";
+        const folderFixed = alb.folder_hint && alb.folder_hint.mojibake_repaired;
+        alb.tracks.forEach((trk, tIdx) => {
+          const tags = trk.tags;
+          const origStr = tags.original_title
+            ? `${tags.original_title}${tags.original_artist ? " · " + tags.original_artist : ""}${tags.original_work ? " (" + tags.original_work + ")" : ""}`
+            : "";
+          const hay = [
+            tags.title, origStr, tags.circle, tags.album, tags.catalog_number, alb.folder_hint.raw_folder_name
+          ].join(" ").toLowerCase();
+          if (q && !hay.includes(q)) return;
+
+          const exists = (STATE.track_exists[`${aIdx}:${tIdx}`]) === true;
+          const splitText = trk.action.mode === "split_from_cue"
+            ? `CUE ${fmtSec(trk.action.start_sec)}→${fmtSec(trk.action.end_sec)}`
+            : "单曲转封装";
+          const repairedBadge = (cueFixed || folderFixed)
+            ? `<span class="tag tag-warn" title="原编码: ${esc(alb.cue_detected_encoding || 'Mojibake')}">${esc(alb.cue_detected_encoding || "乱码修复")}</span>`
+            : "";
+          const albumDisplay = tags.catalog_number
+            ? `[${tags.catalog_number}] ${tags.album}`
+            : tags.album;
+          const albumTip = [
+            `源目录: ${alb.source_dir}`,
+            tags.event ? `展会: ${tags.event}` : "",
+            tags.date ? `日期: ${tags.date}` : "",
+            tags.metadata_source ? `元数据源: ${tags.metadata_source}` : ""
+          ].filter(Boolean).join(" | ");
+
+          rows.push(`
+            <tr data-a="${aIdx}" data-t="${tIdx}">
+              <td class="mono muted">${tags.disc_number}-${String(tags.track_number).padStart(2, "0")}</td>
+              <td title="源文件: ${esc(trk.source_file)}">
+                <span class="track-title">${esc(tags.title)}</span>${repairedBadge}
+              </td>
+              <td title="${esc(origStr || '未关联原曲')}">
+                ${origStr ? `<span class="tag tag-info" style="margin-left:0">原曲</span> ${esc(origStr)}` : `<span class="muted">—</span>`}
+              </td>
+              <td title="原始目录名: ${esc(alb.folder_hint.raw_folder_name)}">${esc(tags.circle || "—")}</td>
+              <td title="${esc(albumTip)}">${esc(albumDisplay)}</td>
+              <td class="mono muted" title="输出格式: ${esc(trk.output_format)}">${esc(splitText)}</td>
+              <td>${exists ? `<span class="tag tag-ok" style="margin-left:0">已落盘</span>` : `<span class="tag tag-muted" style="margin-left:0">待执行</span>`}</td>
+              <td><button class="btn-link" data-a="${aIdx}" data-t="${tIdx}">详情</button></td>
+            </tr>
+          `);
+        });
+      });
+
+      tbody.innerHTML = rows.length
+        ? rows.join("")
+        : `<tr><td colspan="8" class="muted">无匹配曲目</td></tr>`;
+    }
+
+    function renderAliases() {
+      const tbody = document.getElementById("aliasesTbody");
+      const list = STATE.circle_aliases || [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="muted">暂无社团别名记录</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = list.map((it) => `
+        <tr>
+          <td style="font-weight:600">${esc(it.canonical_name)}</td>
+          <td>${esc(it.alias_raw)}</td>
+          <td class="mono muted">${esc(it.alias_norm)}</td>
+          <td><span class="tag ${it.source_provider === 'manual' ? 'tag-warn' : 'tag-info'}" style="margin-left:0">${esc(it.source_provider)}</span></td>
+        </tr>
+      `).join("");
+    }
+
+    function renderCheckpoints() {
+      const tbody = document.getElementById("checkpointsTbody");
+      const list = STATE.checkpoints || [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">暂无执行断点记录</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = list.map((cp) => `
+        <tr>
+          <td class="mono">${esc(cp.job_id)}</td>
+          <td class="mono muted">${esc(cp.album_key)}</td>
+          <td><span class="tag ${cp.status === 'completed' ? 'tag-ok' : 'tag-warn'}" style="margin-left:0">${esc(cp.status)}</span></td>
+          <td>${cp.tracks_written}</td>
+          <td>${cp.tracks_duplicate}</td>
+          <td class="mono muted" title="${esc(cp.target_dir || '')}">${esc(cp.target_dir || "—")}</td>
+        </tr>
+      `).join("");
+    }
+
+    function openDrawer(aIdx, tIdx) {
+      const alb = STATE.plan.albums[aIdx];
+      const trk = alb.tracks[tIdx];
+      const tags = trk.tags;
+      const exists = STATE.track_exists[`${aIdx}:${tIdx}`] === true;
+      const hasCover = STATE.cover_exists[`${aIdx}`] === true;
+
+      document.getElementById("drawerTitle").textContent =
+        `${String(tags.track_number).padStart(2, "0")}. ${tags.title}`;
+
+      const audioHtml = exists
+        ? `<audio controls preload="metadata" src="/api/audio?album=${aIdx}&track=${tIdx}"></audio>`
+        : `<div class="muted">尚未生成目标音频，点击顶部「执行无损归档 (Apply)」后可直接试听</div>`;
+
+      const coverHtml = hasCover
+        ? `<img class="cover-img" src="/api/cover?album=${aIdx}&v=${Date.now()}" alt="cover" />`
+        : `<div class="cover-img" style="display:flex;align-items:center;justify-content:center;color:#64748b;font-size:11px">无封面</div>`;
+
+      const kv = (rows) => `<div class="kv-grid">${rows.map(([k, v]) =>
+        `<div class="kv-row"><div class="kv-k">${esc(k)}</div><div class="kv-v">${v}</div></div>`
+      ).join("")}</div>`;
+
+      document.getElementById("drawerBody").innerHTML = `
+        <div class="media-box">
+          ${coverHtml}
+          <div style="flex:1;min-width:0">${audioHtml}</div>
+        </div>
+
+        <div>
+          <div class="section-title">原曲溯源 (Original Lineage)</div>
+          ${kv([
+            ["原曲标题", esc(tags.original_title || "—")],
+            ["原作者", esc(tags.original_artist || "—")],
+            ["原作载体", esc(tags.original_work || "—")],
+            ["溯源链接", tags.original_url
+              ? `<a href="${esc(tags.original_url)}" target="_blank" rel="noreferrer">${esc(tags.original_url)}</a>`
+              : "—"],
+            ["元数据来源", tags.metadata_url
+              ? `<a href="${esc(tags.metadata_url)}" target="_blank" rel="noreferrer">${esc(tags.metadata_source || "link")}</a>`
+              : esc(tags.metadata_source || "本地解析")]
+          ])}
+        </div>
+
+        <div>
+          <div class="section-title">编码修复与无损切分</div>
+          ${kv([
+            ["CUE 编码", esc(alb.cue_detected_encoding || "无 CUE (独立分轨)")],
+            ["原目录名", `<span class="mono">${esc(alb.folder_hint.raw_folder_name)}</span>`],
+            ["还原目录名", `<span class="mono">${esc(alb.folder_hint.recovered_folder_name)}</span>`],
+            ["切分策略", trk.action.mode === "split_from_cue"
+              ? `FFmpeg 无损切分 (${fmtSec(trk.action.start_sec)} → ${fmtSec(trk.action.end_sec)})`
+              : "FFmpeg 转封装/拷贝"],
+            ["源 SHA-256", `<span class="mono" title="${esc(trk.source_sha256)}">${esc(trk.source_sha256.slice(0, 20))}...</span>`],
+            ["输出路径", `<span class="mono">${esc(trk.output_file)}</span>`]
+          ])}
+        </div>
+
+        <div>
+          <div class="section-title">社团标准名与手动钉选别名</div>
+          ${kv([
+            ["标准社团名", `<b>${esc(tags.circle || "—")}</b>`],
+            ["专辑艺术家", esc(tags.album_artist || "—")],
+            ["曲目艺术家", esc(tags.artist || "—")],
+            ["盘号 / 展会", esc([tags.catalog_number, tags.event, tags.date].filter(Boolean).join(" · ") || "—")]
+          ])}
+          <form class="alias-form" id="drawerAliasForm">
+            <input id="inpCanonical" placeholder="标准社团名" value="${esc(tags.circle || "")}" required />
+            <input id="inpAlias" placeholder="新增异体字/罗马音别名" required />
+            <button type="submit" class="btn">钉选</button>
+          </form>
+        </div>
+      `;
+
+      document.getElementById("drawerAliasForm").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const canonical = document.getElementById("inpCanonical").value.trim();
+        const alias = document.getElementById("inpAlias").value.trim();
+        if (!canonical || !alias) return;
+        await fetch("/api/aliases", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ canonical, aliases: [alias] })
+        });
+        await loadState(`已钉选社团别名: ${alias} → ${canonical}`);
+        openDrawer(aIdx, tIdx);
+      };
+
+      document.getElementById("drawerBackdrop").classList.add("open");
+      document.getElementById("detailDrawer").classList.add("open");
+    }
+
+    function closeDrawer() {
+      document.getElementById("drawerBackdrop").classList.remove("open");
+      document.getElementById("detailDrawer").classList.remove("open");
+    }
+
+    document.getElementById("tracksTbody").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-a]");
+      if (!tr) return;
+      openDrawer(Number(tr.dataset.a), Number(tr.dataset.t));
+    });
+    document.getElementById("btnCloseDrawer").onclick = closeDrawer;
+    document.getElementById("drawerBackdrop").onclick = closeDrawer;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+    document.getElementById("searchInput").oninput = renderTracks;
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        ACTIVE_TAB = btn.dataset.tab;
+        document.getElementById("panelTracks").classList.toggle("hidden", ACTIVE_TAB !== "tracks");
+        document.getElementById("panelAliases").classList.toggle("hidden", ACTIVE_TAB !== "aliases");
+        document.getElementById("panelCheckpoints").classList.toggle("hidden", ACTIVE_TAB !== "checkpoints");
+      };
+    });
+
+    document.getElementById("btnPlan").onclick = async () => {
+      const btn = document.getElementById("btnPlan");
+      btn.disabled = true;
+      document.getElementById("statusToast").textContent = "正在扫描源目录并拉取元数据...";
+      try {
+        const r = await fetch("/api/plan", { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || "plan failed");
+        await loadState(`计划已更新：${d.summary.total_albums} 张专辑 / ${d.summary.total_tracks} 首曲目`);
+      } catch (err) {
+        document.getElementById("statusToast").textContent = `错误: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById("btnApply").onclick = async () => {
+      const btn = document.getElementById("btnApply");
+      btn.disabled = true;
+      document.getElementById("statusToast").textContent = "正在执行 FFmpeg 无损切分与标签写入...";
+      try {
+        const r = await fetch("/api/apply", { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || "apply failed");
+        await loadState(
+          `归档完成：新写入 ${d.written_tracks} 首，跳过重复 ${d.duplicates} 首，失败 ${d.failures} 首`
+        );
+      } catch (err) {
+        document.getElementById("statusToast").textContent = `错误: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    loadState();
+  </script>
+</body>
+</html>
