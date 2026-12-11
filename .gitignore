@@ -1,0 +1,20 @@
+# Binaries & build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+/doujin-music-archiver
+/target/
+/dist/
+
+# Local runtime & SQLite caches
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# OS & editor
+.DS_Store
+Thumbs.db
