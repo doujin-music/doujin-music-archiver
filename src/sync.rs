@@ -299,7 +299,7 @@ fn sync_vocadb_artists(
         let url = format!(
             concat!(
                 "{}/api/artists?start={}&maxResults={}",
-                "&getTotalCount=true&artistTypes=Circle,Label",
+                "&getTotalCount=true&artistTypes=Circle,Label&fields=AdditionalNames",
             ),
             base, cur.next_offset, batch_size
         );
