@@ -181,6 +181,7 @@ pub fn run_full_catalog_sync(opts: &SyncOptions) -> Result<()> {
     let cache = MetadataCache::open(&opts.cache_db)?;
     let http = Client::builder()
         .user_agent(DEFAULT_USER_AGENT)
+        .http1_only()
         .timeout(Duration::from_secs(30))
         .build()
         .context("failed to build sync HTTP client")?;
@@ -1191,7 +1192,12 @@ pub(crate) fn fetch_with_retry(http: &Client, url: &str, bearer: Option<&str>) -
                 if !status.is_success() {
                     return Err(anyhow!("HTTP {status} for {url}"));
                 }
-                return Ok(resp.text()?);
+                match resp.text() {
+                    Ok(body) => return Ok(body),
+                    Err(e) => {
+                        last_err = Some(anyhow!("body read interrupted for {url}: {e}"));
+                    }
+                }
             }
             Err(e) => {
                 last_err = Some(anyhow!("request failed for {url}: {e}"));

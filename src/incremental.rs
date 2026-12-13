@@ -43,6 +43,7 @@ pub fn run_incremental_catalog_sync(opts: &SyncOptions) -> Result<()> {
     let cache = MetadataCache::open(&opts.cache_db)?;
     let http = Client::builder()
         .user_agent(DEFAULT_USER_AGENT)
+        .http1_only()
         .timeout(Duration::from_secs(30))
         .build()
         .context("failed to build incremental sync HTTP client")?;
