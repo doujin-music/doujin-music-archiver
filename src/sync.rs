@@ -225,6 +225,7 @@ pub fn run_full_catalog_sync(opts: &SyncOptions) -> Result<()> {
         }
     }
 
+    let _ = cache.backfill_all_missing_lineages();
     Ok(())
 }
 

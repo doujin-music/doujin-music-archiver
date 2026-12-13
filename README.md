@@ -47,6 +47,10 @@ cargo build --release
   --page-delay-ms 250 \
   --incremental
 
+# 7. 离线导入 VocaDB 快照包（`.jsonl` / `.jsonl.gz`）并自动回填跨表原曲链
+./target/release/doujin-music-archiver import-vocadb \
+  --input vocadb_full_bundle.jsonl.gz
+
 # 7. 管理社团标准名与异体字别名（手动钉选优先级高于自动抓取）
 ./target/release/doujin-music-archiver cache add-alias \
   --canonical "Alstroemeria Records" \

@@ -1167,6 +1167,46 @@ impl MetadataCache {
         self.commit_albums_page(&mut dummy, albums, keep_off)
     }
 
+    /// Backfill `original_title / original_artist / original_work / original_url` on any
+    /// `catalog_tracks` rows whose `original_song_id` now exists in `catalog_songs`.
+    pub fn backfill_all_missing_lineages(&self) -> Result<usize> {
+        let updated = self.conn.execute(
+            "UPDATE catalog_tracks
+             SET original_title = (
+                     SELECT s.title FROM catalog_songs s
+                     WHERE s.provider = catalog_tracks.provider
+                       AND s.song_id = catalog_tracks.original_song_id
+                 ),
+                 original_artist = (
+                     SELECT s.artist FROM catalog_songs s
+                     WHERE s.provider = catalog_tracks.provider
+                       AND s.song_id = catalog_tracks.original_song_id
+                 ),
+                 original_work = (
+                     SELECT s.source_work FROM catalog_songs s
+                     WHERE s.provider = catalog_tracks.provider
+                       AND s.song_id = catalog_tracks.original_song_id
+                 ),
+                 original_url = COALESCE(
+                     original_url,
+                     (
+                         SELECT s.source_url FROM catalog_songs s
+                         WHERE s.provider = catalog_tracks.provider
+                           AND s.song_id = catalog_tracks.original_song_id
+                     )
+                 )
+             WHERE original_song_id IS NOT NULL
+               AND (original_title IS NULL OR original_title = '')
+               AND EXISTS (
+                   SELECT 1 FROM catalog_songs s
+                   WHERE s.provider = catalog_tracks.provider
+                     AND s.song_id = catalog_tracks.original_song_id
+               )",
+            [],
+        )?;
+        Ok(updated)
+    }
+
     pub fn catalog_summary(&self) -> Result<CatalogSummary> {
         let (total_albums, with_circle, with_cat, with_date, with_cover, sum_tracks): (
             i64,

@@ -10,6 +10,7 @@ use doujin_music_archiver::planner::{build_archive_plan, PlanOptions};
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints};
 use doujin_music_archiver::server::{run_web_server, ServerConfig};
 use doujin_music_archiver::sync::{run_full_catalog_sync, SyncOptions};
+use doujin_music_archiver::vocadb_import::import_vocadb_bundle;
 use std::fs;
 use std::path::PathBuf;
 
@@ -177,6 +178,13 @@ enum Commands {
         /// Also sweep newly added items (AdditionDate) and edited entries (activityEntries)
         #[arg(long)]
         incremental: bool,
+    },
+
+    /// Import an offline VocaDB bundle (`.jsonl` or `.jsonl.gz`) and backfill track lineages
+    ImportVocadb {
+        /// Path to `.jsonl` or `.jsonl.gz` VocaDB bundle
+        #[arg(short, long)]
+        input: PathBuf,
     },
 }
 
@@ -388,6 +396,21 @@ fn main() -> Result<()> {
                 sum.total_original_songs,
                 sum.total_circle_aliases,
                 sum.tracks_with_lineage
+            );
+        }
+
+        Commands::ImportVocadb { input } => {
+            let rep = import_vocadb_bundle(&cache, &input)?;
+            let sum = cache.catalog_summary()?;
+            println!("| Artists | Songs | Albums | Backfilled Tracks | Total DB Albums |");
+            println!("| ---: | ---: | ---: | ---: | ---: |");
+            println!(
+                "| {} | {} | {} | {} | {} |",
+                rep.artists_processed,
+                rep.songs_processed,
+                rep.albums_processed,
+                rep.tracks_backfilled,
+                sum.total_albums
             );
         }
     }

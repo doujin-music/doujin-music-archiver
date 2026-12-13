@@ -10,3 +10,4 @@ pub mod resolver;
 pub mod scanner;
 pub mod server;
 pub mod sync;
+pub mod vocadb_import;

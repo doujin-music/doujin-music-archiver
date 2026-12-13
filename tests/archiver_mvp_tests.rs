@@ -13,6 +13,7 @@ use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints, Search
 use doujin_music_archiver::scanner::sha256_file;
 use doujin_music_archiver::server::{run_server_with_listener, ServerConfig};
 use doujin_music_archiver::sync::{run_full_catalog_sync, SyncOptions};
+use doujin_music_archiver::vocadb_import::import_vocadb_bundle;
 use encoding_rs::{GB18030, SHIFT_JIS};
 use std::fs;
 use std::io::{Read, Write};
@@ -303,6 +304,39 @@ fn full_catalog_sync_paginates_and_resumes_with_duplicate_tracking() {
 
     assert!(
         normalize_iso_utc("2026-12-13T07:37:09.46Z") > normalize_iso_utc("2026-12-13T07:37:09Z")
+    );
+}
+
+#[test]
+fn vocadb_offline_bundle_import_and_lineage_backfill() {
+    let tmp = TempDir::new().unwrap();
+    let cache_path = tmp.path().join("vocadb_import.db");
+    let bundle_path = tmp.path().join("sample.jsonl");
+    let lines = concat!(
+        r#"{"k":"artist","id":"1","name":"supercell","aliases":["ryo"]}"#,
+        "\n",
+        r#"{"k":"song","id":"100","title":"メルト","artist":"ryo feat. 初音ミク","#,
+        r#""type":"Original","dur":257,"date":"2007-12-07"}"#,
+        "\n",
+        r#"{"k":"album","id":"10","title":"supercell","circle":"supercell","#,
+        r#""cat":"MHCL-1493","date":"2009-03-04","#,
+        r#""tracks":[{"d":1,"n":1,"t":"メルト (Album Mix)","sid":"101","oid":"100"}]}"#,
+        "\n",
+    );
+    fs::write(&bundle_path, lines).unwrap();
+
+    let cache = MetadataCache::open(&cache_path).unwrap();
+    let rep = import_vocadb_bundle(&cache, &bundle_path).unwrap();
+    assert_eq!(rep.artists_processed, 1);
+    assert_eq!(rep.songs_processed, 1);
+    assert_eq!(rep.albums_processed, 1);
+
+    let tracks = cache.get_catalog_album_tracks("vocadb", "10").unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].original_title.as_deref(), Some("メルト"));
+    assert_eq!(
+        tracks[0].original_artist.as_deref(),
+        Some("ryo feat. 初音ミク")
     );
 }
 
