@@ -1,8 +1,11 @@
+use crate::models::{AlbumMetadata, OriginalTrackLineage, ProviderKind, TrackMetadata};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
@@ -506,6 +509,80 @@ impl MetadataCache {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn query_circle_aliases(
+        &self,
+        provider: Option<&str>,
+        keyword: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(u64, Vec<CircleAliasEntry>)> {
+        let p_filter = provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let kw = keyword
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let like_pat = format!("%{kw}%");
+        let norm_kw = normalize_circle_key(kw);
+        let norm_pat = format!("%{norm_kw}%");
+
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM circle_aliases
+             WHERE (?1 = '' OR source_provider = ?1)
+               AND (
+                   ?2 = ''
+                   OR canonical_name LIKE ?3
+                   OR alias_raw LIKE ?3
+                   OR (?4 != '' AND alias_norm LIKE ?5)
+               )",
+            params![p_filter, kw, like_pat, norm_kw, norm_pat],
+            |r| r.get(0),
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT alias_norm, alias_raw, canonical_name, source_provider
+             FROM circle_aliases
+             WHERE (?1 = '' OR source_provider = ?1)
+               AND (
+                   ?2 = ''
+                   OR canonical_name LIKE ?3
+                   OR alias_raw LIKE ?3
+                   OR (?4 != '' AND alias_norm LIKE ?5)
+               )
+             ORDER BY
+               CASE WHEN source_provider = 'manual' THEN 0 ELSE 1 END ASC,
+               updated_at DESC,
+               canonical_name ASC
+             LIMIT ?6 OFFSET ?7",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                p_filter,
+                kw,
+                like_pat,
+                norm_kw,
+                norm_pat,
+                limit.min(300) as i64,
+                offset as i64,
+            ],
+            |r| {
+                Ok(CircleAliasEntry {
+                    alias_norm: r.get(0)?,
+                    alias_raw: r.get(1)?,
+                    canonical_name: r.get(2)?,
+                    source_provider: r.get(3)?,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok((total as u64, out))
     }
 
     pub fn list_checkpoints(&self) -> Result<Vec<CheckpointRecord>> {
@@ -1383,6 +1460,222 @@ impl MetadataCache {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Search local `catalog_albums` + `catalog_tracks` by catalog number and/or album title,
+    /// returning structured `AlbumMetadata` candidates ordered by `providers` preference.
+    pub fn search_catalog_candidates(
+        &self,
+        catalog_number: Option<&str>,
+        title: &str,
+        providers: &[ProviderKind],
+        limit: usize,
+    ) -> Result<Vec<AlbumMetadata>> {
+        let max_hits = limit.clamp(1, 32);
+        let mut keys: Vec<(String, String)> = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+
+        let allow_provider = |p: &str| -> bool {
+            if providers.is_empty() {
+                true
+            } else {
+                ProviderKind::from_str(p)
+                    .map(|k| providers.contains(&k))
+                    .unwrap_or(false)
+            }
+        };
+
+        if let Some(raw_cat) = catalog_number.map(str::trim).filter(|s| !s.is_empty()) {
+            let compact: String = raw_cat
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+
+            let mut exact_stmt = self.conn.prepare(
+                "SELECT provider, album_id FROM catalog_albums
+                 WHERE catalog_number = ?1 COLLATE NOCASE
+                    OR (?2 != '' AND catalog_number = ?2 COLLATE NOCASE)
+                 LIMIT 24",
+            )?;
+            let exact_rows = exact_stmt.query_map(params![raw_cat, compact], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for pair in exact_rows {
+                let (p, aid) = pair?;
+                if allow_provider(&p) && seen.insert((p.clone(), aid.clone())) {
+                    keys.push((p, aid));
+                }
+            }
+
+            if keys.len() < 4 && compact.len() >= 4 {
+                let mut norm_stmt = self.conn.prepare(
+                    "SELECT provider, album_id FROM catalog_albums
+                     WHERE catalog_number IS NOT NULL
+                       AND catalog_number != ''
+                       AND UPPER(REPLACE(REPLACE(catalog_number, '-', ''), ' ', '')) = ?1
+                     LIMIT 24",
+                )?;
+                let norm_rows = norm_stmt.query_map(params![compact], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for pair in norm_rows {
+                    let (p, aid) = pair?;
+                    if allow_provider(&p) && seen.insert((p.clone(), aid.clone())) {
+                        keys.push((p, aid));
+                    }
+                }
+            }
+        }
+
+        let clean_title = title.trim();
+        if !clean_title.is_empty() && keys.len() < max_hits {
+            let mut title_stmt = self.conn.prepare(
+                "SELECT provider, album_id FROM catalog_albums
+                 WHERE title = ?1 OR title = ?1 COLLATE NOCASE
+                 LIMIT 24",
+            )?;
+            let title_rows = title_stmt.query_map(params![clean_title], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for pair in title_rows {
+                let (p, aid) = pair?;
+                if allow_provider(&p) && seen.insert((p.clone(), aid.clone())) {
+                    keys.push((p, aid));
+                }
+            }
+
+            if keys.len() < max_hits && clean_title.chars().count() >= 3 {
+                let like_pat = format!("%{clean_title}%");
+                let mut like_stmt = self.conn.prepare(
+                    "SELECT provider, album_id FROM catalog_albums
+                     WHERE title LIKE ?1
+                     ORDER BY track_count DESC, updated_at DESC
+                     LIMIT 16",
+                )?;
+                let like_rows = like_stmt.query_map(params![like_pat], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for pair in like_rows {
+                    let (p, aid) = pair?;
+                    if allow_provider(&p) && seen.insert((p.clone(), aid.clone())) {
+                        keys.push((p, aid));
+                    }
+                }
+            }
+        }
+
+        if !providers.is_empty() {
+            keys.sort_by_key(|(p, _)| {
+                ProviderKind::from_str(p)
+                    .ok()
+                    .and_then(|k| providers.iter().position(|x| *x == k))
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        keys.truncate(max_hits);
+
+        let mut candidates = Vec::with_capacity(keys.len());
+        for (prov_str, album_id) in keys {
+            let Ok(kind) = ProviderKind::from_str(&prov_str) else {
+                continue;
+            };
+            let Some(alb_row) = self
+                .conn
+                .query_row(
+                    "SELECT title, circle, album_artist, catalog_number,
+                            event_name, release_date, cover_url, source_url
+                     FROM catalog_albums
+                     WHERE provider = ?1 AND album_id = ?2",
+                    params![prov_str, album_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, Option<String>>(7)?,
+                        ))
+                    },
+                )
+                .optional()?
+            else {
+                continue;
+            };
+
+            let (
+                alb_title,
+                circle,
+                album_artist,
+                cat_no,
+                event_name,
+                release_date,
+                cover_url,
+                source_url,
+            ) = alb_row;
+
+            let mut circle_aliases = Vec::new();
+            if let Some(ref canon) = circle {
+                let mut alias_stmt = self.conn.prepare(
+                    "SELECT alias_raw FROM circle_aliases
+                     WHERE canonical_name = ?1
+                     LIMIT 32",
+                )?;
+                let alias_rows = alias_stmt.query_map(params![canon], |r| r.get::<_, String>(0))?;
+                for a in alias_rows {
+                    let val = a?;
+                    if Some(val.as_str()) != circle.as_deref() {
+                        circle_aliases.push(val);
+                    }
+                }
+            }
+
+            let raw_tracks = self.get_catalog_album_tracks(&prov_str, &album_id)?;
+            let tracks: Vec<TrackMetadata> = raw_tracks
+                .into_iter()
+                .map(|t| {
+                    let original = t
+                        .original_title
+                        .filter(|ot| !ot.trim().is_empty())
+                        .map(|ot| OriginalTrackLineage {
+                            title: ot,
+                            artist: t.original_artist,
+                            source_work: t.original_work,
+                            source_url: t.original_url,
+                            relation_type: None,
+                        });
+                    TrackMetadata {
+                        disc_number: t.disc_number,
+                        track_number: t.track_number,
+                        title: t.title,
+                        artist: t.artist,
+                        duration_seconds: t.duration_seconds,
+                        original,
+                    }
+                })
+                .collect();
+
+            candidates.push(AlbumMetadata {
+                provider: kind,
+                source_id: album_id,
+                source_url,
+                title: alb_title,
+                circle: circle.clone(),
+                circle_aliases,
+                album_artist: album_artist.or(circle),
+                catalog_number: cat_no,
+                event_name,
+                release_date,
+                cover_url,
+                tracks,
+                confidence: 0.0,
+            });
+        }
+
+        Ok(candidates)
     }
 }
 

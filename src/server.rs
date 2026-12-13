@@ -2,15 +2,15 @@ use crate::cache::MetadataCache;
 use crate::executor::{apply_archive_plan, ExecuteOptions};
 use crate::incremental::run_incremental_catalog_sync;
 use crate::models::{ApplyReport, ArchivePlan, CoverAction, OutputAudioFormat, ProviderKind};
-use crate::planner::{build_archive_plan, PlanOptions};
+use crate::planner::{build_archive_plan, validate_non_destructive_paths, PlanOptions};
 use crate::providers::{ProviderClient, ProviderEndpoints};
 use crate::sync::SyncOptions;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +35,12 @@ pub struct ServerConfig {
 }
 
 struct SharedState {
+    source_root: PathBuf,
+    target_root: PathBuf,
+    plan_path: PathBuf,
+    output_format: OutputAudioFormat,
+    providers: Vec<ProviderKind>,
+    offline: bool,
     plan: Option<ArchivePlan>,
     last_report: Option<ApplyReport>,
     sync_in_flight: Arc<AtomicBool>,
@@ -46,10 +52,24 @@ struct AddAliasRequest {
     aliases: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct UpdateConfigRequest {
+    source_root: Option<String>,
+    target_root: Option<String>,
+    output_format: Option<OutputAudioFormat>,
+    providers: Option<Vec<ProviderKind>>,
+    offline: Option<bool>,
+    rebuild_plan: Option<bool>,
+}
+
 #[derive(Serialize)]
 struct UiStatePayload<'a> {
     source_root: String,
     target_root: String,
+    output_format: OutputAudioFormat,
+    providers: &'a [ProviderKind],
+    offline: bool,
+    sync_running: bool,
     plan: &'a Option<ArchivePlan>,
     last_report: &'a Option<ApplyReport>,
     archived_track_count: usize,
@@ -103,6 +123,12 @@ pub fn run_server_with_listener(
     };
 
     let shared = Arc::new(Mutex::new(SharedState {
+        source_root: cfg.source_root.clone(),
+        target_root: cfg.target_root.clone(),
+        plan_path: cfg.plan_path.clone(),
+        output_format: cfg.output_format,
+        providers: cfg.providers.clone(),
+        offline: cfg.offline,
         plan: initial_plan,
         last_report: None,
         sync_in_flight: Arc::new(AtomicBool::new(false)),
@@ -147,14 +173,18 @@ fn handle_connection(
     let raw_target = parts[1];
 
     let mut content_length: usize = 0;
+    let mut range_header: Option<String> = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("range") {
+                range_header = Some(v.trim().to_string());
             }
         }
     }
@@ -169,6 +199,21 @@ fn handle_connection(
 
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
+            if let Some(dist_dir) = discover_ui_dist_dir() {
+                let idx = dist_dir.join("index.html");
+                if idx.is_file() {
+                    serve_static_asset(&mut stream, &idx)?;
+                    return Ok(());
+                }
+            }
+            write_response(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                INDEX_HTML.as_bytes(),
+            )?;
+        }
+        ("GET", "/legacy") => {
             write_response(
                 &mut stream,
                 200,
@@ -189,9 +234,14 @@ fn handle_connection(
             let cache = MetadataCache::open(&cfg.cache_db)?;
             let guard = shared.lock().unwrap();
             let (track_exists, cover_exists, archived_count) = inspect_disk_status(&guard.plan);
+            let sync_running = guard.sync_in_flight.load(Ordering::Relaxed);
             let payload = UiStatePayload {
-                source_root: cfg.source_root.to_string_lossy().to_string(),
-                target_root: cfg.target_root.to_string_lossy().to_string(),
+                source_root: guard.source_root.to_string_lossy().to_string(),
+                target_root: guard.target_root.to_string_lossy().to_string(),
+                output_format: guard.output_format,
+                providers: &guard.providers,
+                offline: guard.offline,
+                sync_running,
                 plan: &guard.plan,
                 last_report: &guard.last_report,
                 archived_track_count: archived_count,
@@ -211,20 +261,114 @@ fn handle_connection(
                 js.as_bytes(),
             )?;
         }
+        ("POST", "/api/config") => {
+            let parsed: Result<UpdateConfigRequest, _> = serde_json::from_slice(&body);
+            let req = match parsed {
+                Ok(r) => r,
+                Err(e) => {
+                    write_json_error(&mut stream, 400, &e.to_string())?;
+                    return Ok(());
+                }
+            };
+
+            let (next_opts, plan_out_path) = {
+                let guard = shared.lock().unwrap();
+                let src = req
+                    .source_root
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| guard.source_root.clone());
+                let tgt = req
+                    .target_root
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| guard.target_root.clone());
+                let fmt = req.output_format.unwrap_or(guard.output_format);
+                let provs = req.providers.unwrap_or_else(|| guard.providers.clone());
+                let off = req.offline.unwrap_or(guard.offline);
+                (
+                    PlanOptions {
+                        source_root: src,
+                        target_root: tgt,
+                        output_format: fmt,
+                        providers: provs,
+                        offline: off,
+                    },
+                    guard.plan_path.clone(),
+                )
+            };
+
+            if let Err(e) =
+                validate_non_destructive_paths(&next_opts.source_root, &next_opts.target_root)
+            {
+                write_json_error(&mut stream, 400, &e.to_string())?;
+                return Ok(());
+            }
+
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.source_root = next_opts.source_root.clone();
+                guard.target_root = next_opts.target_root.clone();
+                guard.output_format = next_opts.output_format;
+                guard.providers = next_opts.providers.clone();
+                guard.offline = next_opts.offline;
+            }
+
+            if req.rebuild_plan.unwrap_or(true) {
+                let cache = MetadataCache::open(&cfg.cache_db)?;
+                let mut client = ProviderClient::new(cfg.endpoints.clone(), cfg.bgm_token.clone())?;
+                match build_archive_plan(&next_opts, &mut client, &cache) {
+                    Ok(new_plan) => {
+                        if let Ok(js_pretty) = serde_json::to_string_pretty(&new_plan) {
+                            let _ = fs::write(&plan_out_path, js_pretty.as_bytes());
+                        }
+                        let resp = json!({ "ok": true, "plan": new_plan }).to_string();
+                        shared.lock().unwrap().plan = Some(new_plan);
+                        write_response(
+                            &mut stream,
+                            200,
+                            "application/json; charset=utf-8",
+                            resp.as_bytes(),
+                        )?;
+                    }
+                    Err(e) => {
+                        write_json_error(&mut stream, 400, &e.to_string())?;
+                    }
+                }
+            } else {
+                let resp = json!({ "ok": true }).to_string();
+                write_response(
+                    &mut stream,
+                    200,
+                    "application/json; charset=utf-8",
+                    resp.as_bytes(),
+                )?;
+            }
+        }
         ("POST", "/api/plan") => {
+            let (opts, plan_out_path) = {
+                let guard = shared.lock().unwrap();
+                (
+                    PlanOptions {
+                        source_root: guard.source_root.clone(),
+                        target_root: guard.target_root.clone(),
+                        output_format: guard.output_format,
+                        providers: guard.providers.clone(),
+                        offline: guard.offline,
+                    },
+                    guard.plan_path.clone(),
+                )
+            };
             let cache = MetadataCache::open(&cfg.cache_db)?;
             let mut client = ProviderClient::new(cfg.endpoints.clone(), cfg.bgm_token.clone())?;
-            let opts = PlanOptions {
-                source_root: cfg.source_root.clone(),
-                target_root: cfg.target_root.clone(),
-                output_format: cfg.output_format,
-                providers: cfg.providers.clone(),
-                offline: cfg.offline,
-            };
             match build_archive_plan(&opts, &mut client, &cache) {
                 Ok(new_plan) => {
                     if let Ok(js_pretty) = serde_json::to_string_pretty(&new_plan) {
-                        let _ = fs::write(&cfg.plan_path, js_pretty.as_bytes());
+                        let _ = fs::write(&plan_out_path, js_pretty.as_bytes());
                     }
                     let js = serde_json::to_string(&new_plan)?;
                     shared.lock().unwrap().plan = Some(new_plan);
@@ -268,6 +412,33 @@ fn handle_connection(
                 }
             }
         }
+        ("GET", "/api/aliases") => {
+            let cache = MetadataCache::open(&cfg.cache_db)?;
+            let prov = query.get("provider").map(String::as_str);
+            let kw = query.get("q").map(String::as_str);
+            let limit: usize = query
+                .get("limit")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(50);
+            let offset: usize = query
+                .get("offset")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let (total, items) = cache.query_circle_aliases(prov, kw, limit, offset)?;
+            let payload = json!({
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "items": items,
+            })
+            .to_string();
+            write_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.as_bytes(),
+            )?;
+        }
         ("POST", "/api/aliases") => {
             let parsed: Result<AddAliasRequest, _> = serde_json::from_slice(&body);
             match parsed {
@@ -310,6 +481,7 @@ fn handle_connection(
                     ProviderKind::TouhouDb,
                     ProviderKind::UtaiteDb,
                     ProviderKind::Bangumi,
+                    ProviderKind::VocaDb,
                 ],
                 endpoints: cfg.endpoints.clone(),
                 bangumi_token: cfg.bgm_token.clone(),
@@ -344,7 +516,7 @@ fn handle_connection(
                     .and_then(resolve_existing_cover_path)
             };
             if let Some(p) = cover_path {
-                serve_static_file(&mut stream, &p)?;
+                serve_static_asset(&mut stream, &p)?;
             } else {
                 write_json_error(&mut stream, 404, "cover not found")?;
             }
@@ -369,7 +541,7 @@ fn handle_connection(
                     .filter(|p| p.is_file())
             };
             if let Some(p) = audio_path {
-                serve_static_file(&mut stream, &p)?;
+                serve_media_stream(&mut stream, &p, range_header.as_deref())?;
             } else {
                 write_json_error(&mut stream, 404, "archived track not found")?;
             }
@@ -414,12 +586,64 @@ fn handle_connection(
                 payload.as_bytes(),
             )?;
         }
+        ("GET", asset_path) if !asset_path.starts_with("/api/") => {
+            if let Some(dist_dir) = discover_ui_dist_dir() {
+                if let Some(resolved) = resolve_safe_dist_asset(&dist_dir, asset_path) {
+                    serve_static_asset(&mut stream, &resolved)?;
+                    return Ok(());
+                }
+            }
+            write_json_error(&mut stream, 404, "not found")?;
+        }
         _ => {
             write_json_error(&mut stream, 404, "not found")?;
         }
     }
 
     Ok(())
+}
+
+fn discover_ui_dist_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("DMA_UI_DIR") {
+        let p = PathBuf::from(explicit);
+        if p.join("index.html").is_file() {
+            return Some(p);
+        }
+    }
+    let cwd_dist = PathBuf::from("ui").join("dist");
+    if cwd_dist.join("index.html").is_file() {
+        return Some(cwd_dist);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let candidates = [
+                exe_dir.join("ui").join("dist"),
+                exe_dir.join("..").join("ui").join("dist"),
+                exe_dir.join("..").join("..").join("ui").join("dist"),
+            ];
+            for cand in candidates {
+                if cand.join("index.html").is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_safe_dist_asset(dist_dir: &Path, req_path: &str) -> Option<PathBuf> {
+    let rel = req_path.trim_start_matches('/');
+    if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+        return None;
+    }
+    let root_canon = fs::canonicalize(dist_dir).ok()?;
+    let candidate = root_canon.join(rel);
+    let cand_canon = fs::canonicalize(&candidate).ok()?;
+    if cand_canon.starts_with(&root_canon) && cand_canon.is_file() {
+        Some(cand_canon)
+    } else {
+        None
+    }
 }
 
 fn inspect_disk_status(
@@ -468,23 +692,127 @@ fn resolve_existing_cover_path(alb: &crate::models::AlbumPlan) -> Option<PathBuf
     }
 }
 
-fn serve_static_file(stream: &mut TcpStream, path: &Path) -> Result<()> {
-    let bytes = fs::read(path)?;
+fn mime_for_path(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let mime = match ext.as_str() {
+    match ext.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
         "flac" => "audio/flac",
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
         "ogg" | "opus" => "audio/ogg",
         "png" => "image/png",
         "webp" => "image/webp",
+        "bmp" => "image/bmp",
         _ => "image/jpeg",
+    }
+}
+
+fn serve_static_asset(stream: &mut TcpStream, path: &Path) -> Result<()> {
+    let bytes = fs::read(path)?;
+    write_response(stream, 200, mime_for_path(path), &bytes)
+}
+
+fn serve_media_stream(
+    stream: &mut TcpStream,
+    path: &Path,
+    range_header: Option<&str>,
+) -> Result<()> {
+    let mut file = File::open(path)?;
+    let total_len = file.metadata()?.len();
+    let mime = mime_for_path(path);
+
+    if total_len == 0 {
+        return write_response(stream, 200, mime, &[]);
+    }
+
+    if let Some((start, end)) = range_header.and_then(|h| parse_byte_range(h, total_len)) {
+        let chunk_len = end - start + 1;
+        file.seek(SeekFrom::Start(start))?;
+        let header = format!(
+            concat!(
+                "HTTP/1.1 206 Partial Content\r\n",
+                "Content-Type: {}\r\n",
+                "Accept-Ranges: bytes\r\n",
+                "Content-Range: bytes {}-{}/{}\r\n",
+                "Content-Length: {}\r\n",
+                "Cache-Control: no-store\r\n",
+                "Connection: close\r\n\r\n",
+            ),
+            mime, start, end, total_len, chunk_len
+        );
+        stream.write_all(header.as_bytes())?;
+        stream_reader_len(&mut file, stream, chunk_len)?;
+        stream.flush()?;
+        return Ok(());
+    }
+
+    let header = format!(
+        concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: {}\r\n",
+            "Accept-Ranges: bytes\r\n",
+            "Content-Length: {}\r\n",
+            "Cache-Control: no-store\r\n",
+            "Connection: close\r\n\r\n",
+        ),
+        mime, total_len
+    );
+    stream.write_all(header.as_bytes())?;
+    stream_reader_len(&mut file, stream, total_len)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn parse_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        end_s.parse::<u64>().ok()?.min(total_len - 1)
     };
-    write_response(stream, 200, mime, &bytes)
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn stream_reader_len(file: &mut File, stream: &mut TcpStream, mut remaining: u64) -> Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let to_read = (buf.len() as u64).min(remaining) as usize;
+        let n = file.read(&mut buf[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&buf[..n])?;
+        remaining -= n as u64;
+    }
+    Ok(())
 }
 
 fn write_json_error(stream: &mut TcpStream, status: u16, message: &str) -> Result<()> {

@@ -64,7 +64,13 @@ cargo build --release
 ## 开发与测试
 
 ```bash
+# Rust 后端检查与自动化测试
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+
+# TypeScript Web 前端构建（构建后 ui/dist 由 `serve` 子命令自动托管）
+cd ui
+npm install
+npm run build
 ```

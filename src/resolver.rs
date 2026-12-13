@@ -10,36 +10,84 @@ pub struct ResolutionOutcome {
     pub warnings: Vec<String>,
 }
 
-/// Query configured providers in priority order, score candidates against local hints,
-/// reject low-confidence false positives, and enrich missing fields from corroborating matches.
+/// Query local SQLite catalog first, then configured online providers in priority order,
+/// score candidates against local hints, reject low-confidence false positives,
+/// and enrich missing fields from corroborating matches.
 pub fn resolve_album_metadata(
     providers: &[ProviderKind],
     query: &SearchQuery,
     client: &mut ProviderClient,
     cache: &MetadataCache,
 ) -> ResolutionOutcome {
+    resolve_album_metadata_inner(providers, query, Some(client), cache)
+}
+
+/// Resolve album metadata strictly from the local SQLite `catalog_*` tables without
+/// making any outbound HTTP requests.
+pub fn resolve_album_metadata_offline(
+    providers: &[ProviderKind],
+    query: &SearchQuery,
+    cache: &MetadataCache,
+) -> ResolutionOutcome {
+    resolve_album_metadata_inner(providers, query, None, cache)
+}
+
+fn resolve_album_metadata_inner(
+    providers: &[ProviderKind],
+    query: &SearchQuery,
+    client: Option<&mut ProviderClient>,
+    cache: &MetadataCache,
+) -> ResolutionOutcome {
     let mut warnings = Vec::new();
     let mut scored_candidates: Vec<AlbumMetadata> = Vec::new();
 
-    for &provider in providers {
-        match client.search_provider(provider, query, cache) {
-            Ok(candidates) => {
-                for mut cand in candidates {
-                    cand.confidence = score_candidate(&cand, query);
-                    if cand.confidence >= MIN_ACCEPT_CONFIDENCE {
-                        scored_candidates.push(cand);
-                    }
-                }
-                // Early stop once a high-confidence match (>= 0.85) includes original lineage
-                if scored_candidates
-                    .iter()
-                    .any(|c| c.confidence >= 0.85 && c.tracks.iter().any(|t| t.original.is_some()))
-                {
-                    break;
+    match cache.search_catalog_candidates(
+        query.catalog_number.as_deref(),
+        &query.title,
+        providers,
+        12,
+    ) {
+        Ok(local_candidates) => {
+            for mut cand in local_candidates {
+                cand.confidence = score_candidate_with_cache(&cand, query, Some(cache));
+                if cand.confidence >= MIN_ACCEPT_CONFIDENCE {
+                    scored_candidates.push(cand);
                 }
             }
-            Err(err) => {
-                warnings.push(format!("provider {provider} skipped: {err}"));
+        }
+        Err(err) => {
+            warnings.push(format!("local catalog lookup skipped: {err}"));
+        }
+    }
+
+    let has_strong_local = scored_candidates.iter().any(|c| {
+        c.confidence >= 0.85
+            && !c.tracks.is_empty()
+            && c.tracks.iter().any(|t| t.original.is_some())
+    });
+
+    if !has_strong_local {
+        if let Some(http_client) = client {
+            for &provider in providers {
+                match http_client.search_provider(provider, query, cache) {
+                    Ok(candidates) => {
+                        for mut cand in candidates {
+                            cand.confidence = score_candidate_with_cache(&cand, query, Some(cache));
+                            if cand.confidence >= MIN_ACCEPT_CONFIDENCE {
+                                scored_candidates.push(cand);
+                            }
+                        }
+                        // Early stop once a high-confidence match (>= 0.85) includes lineage
+                        if scored_candidates.iter().any(|c| {
+                            c.confidence >= 0.85 && c.tracks.iter().any(|t| t.original.is_some())
+                        }) {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        warnings.push(format!("provider {provider} skipped: {err}"));
+                    }
+                }
             }
         }
     }
@@ -100,6 +148,14 @@ pub fn resolve_album_metadata(
 }
 
 pub fn score_candidate(cand: &AlbumMetadata, query: &SearchQuery) -> f64 {
+    score_candidate_with_cache(cand, query, None)
+}
+
+fn score_candidate_with_cache(
+    cand: &AlbumMetadata,
+    query: &SearchQuery,
+    cache: Option<&MetadataCache>,
+) -> f64 {
     let mut points: f64 = 0.0;
 
     // 1. Catalog number match (strongest identifier: up to 0.50)
@@ -130,20 +186,27 @@ pub fn score_candidate(cand: &AlbumMetadata, query: &SearchQuery) -> f64 {
     // 4. Circle / artist alias match (up to 0.15)
     if let Some(q_circle) = &query.circle {
         let q_norm = normalize_circle_key(q_circle);
+        let q_canon_norm = cache
+            .and_then(|db| db.resolve_canonical_circle(q_circle).ok().flatten())
+            .map(|c| normalize_circle_key(&c));
         if !q_norm.is_empty() {
-            let matched_circle = cand
-                .circle
-                .as_deref()
-                .map(|c| normalize_circle_key(c) == q_norm)
-                .unwrap_or(false)
-                || cand
-                    .circle_aliases
-                    .iter()
-                    .any(|a| normalize_circle_key(a) == q_norm)
+            let matches_key = |val: &str| -> bool {
+                let vn = normalize_circle_key(val);
+                vn == q_norm || q_canon_norm.as_deref() == Some(vn.as_str())
+            };
+            let matched_circle = cand.circle.as_deref().map(matches_key).unwrap_or(false)
+                || cand.circle_aliases.iter().any(|a| matches_key(a))
                 || cand
                     .album_artist
                     .as_deref()
-                    .map(|a| normalize_circle_key(a).contains(&q_norm))
+                    .map(|a| {
+                        let an = normalize_circle_key(a);
+                        an.contains(&q_norm)
+                            || q_canon_norm
+                                .as_deref()
+                                .map(|qc| !qc.is_empty() && an.contains(qc))
+                                .unwrap_or(false)
+                    })
                     .unwrap_or(false);
             if matched_circle {
                 points += 0.15;

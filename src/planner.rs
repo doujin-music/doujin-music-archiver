@@ -6,7 +6,7 @@ use crate::models::{
     PlannedTrack, ProviderKind, TrackAction, TrackTags,
 };
 use crate::providers::{ProviderClient, SearchQuery};
-use crate::resolver::resolve_album_metadata;
+use crate::resolver::{resolve_album_metadata, resolve_album_metadata_offline};
 use crate::scanner::{discover_album_dirs, parse_track_filename, sha256_file, DiscoveredAlbumDir};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -254,15 +254,19 @@ fn plan_single_album(
         .unwrap_or_else(|| item.hint.album_title.clone());
     let query_circle = item.hint.circle.clone().or_else(|| cue_performer.clone());
 
-    let matched_metadata: Option<AlbumMetadata> = if opts.offline || opts.providers.is_empty() {
+    let sq = SearchQuery {
+        catalog_number: query_catalog.clone(),
+        title: query_title.clone(),
+        circle: query_circle.clone(),
+        expected_tracks: drafts.len(),
+    };
+    let matched_metadata: Option<AlbumMetadata> = if opts.offline {
+        let outcome = resolve_album_metadata_offline(&opts.providers, &sq, cache);
+        warnings.extend(outcome.warnings);
+        outcome.matched
+    } else if opts.providers.is_empty() {
         None
     } else {
-        let sq = SearchQuery {
-            catalog_number: query_catalog.clone(),
-            title: query_title.clone(),
-            circle: query_circle.clone(),
-            expected_tracks: drafts.len(),
-        };
         let outcome = resolve_album_metadata(&opts.providers, &sq, client, cache);
         warnings.extend(outcome.warnings);
         outcome.matched
@@ -425,7 +429,16 @@ fn plan_single_album(
                 .to_string_lossy()
                 .to_string(),
         }
-    } else if let Some(remote_url) = matched_metadata.as_ref().and_then(|m| m.cover_url.as_ref()) {
+    } else if !opts.offline
+        && matched_metadata
+            .as_ref()
+            .and_then(|m| m.cover_url.as_ref())
+            .is_some()
+    {
+        let remote_url = matched_metadata
+            .as_ref()
+            .and_then(|m| m.cover_url.as_ref())
+            .expect("checked is_some");
         let ext = infer_image_ext_from_url(remote_url);
         CoverAction::DownloadRemote {
             url: remote_url.clone(),

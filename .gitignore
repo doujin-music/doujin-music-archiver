@@ -6,6 +6,8 @@
 /doujin-music-archiver
 /target/
 /dist/
+/ui/node_modules/
+/ui/dist/
 
 # Local runtime & SQLite caches
 /data/
