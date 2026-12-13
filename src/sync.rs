@@ -33,48 +33,50 @@ pub struct SyncOptions {
     rename_all = "camelCase",
     bound(deserialize = "T: serde::de::DeserializeOwned")
 )]
-struct VocaPagedResponse<T> {
+pub(crate) struct VocaPagedResponse<T> {
     #[serde(default)]
-    items: Vec<T>,
+    pub(crate) items: Vec<T>,
     #[serde(default)]
-    total_count: Option<u64>,
+    pub(crate) total_count: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VocaArtistEntry {
-    id: u64,
-    name: String,
+pub(crate) struct VocaArtistEntry {
+    pub(crate) id: u64,
+    pub(crate) name: String,
     #[serde(default)]
-    additional_names: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VocaSongEntry {
-    id: u64,
-    name: Option<String>,
-    default_name: Option<String>,
-    artist_string: Option<String>,
-    song_type: Option<String>,
-    original_version_id: Option<u64>,
-    length_seconds: Option<u32>,
-    publish_date: Option<String>,
+    pub(crate) additional_names: Option<String>,
     #[serde(default)]
-    albums: Vec<VocaAlbumBrief>,
+    pub(crate) artist_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VocaAlbumBrief {
-    name: String,
-    disc_type: Option<String>,
+pub(crate) struct VocaSongEntry {
+    pub(crate) id: u64,
+    pub(crate) name: Option<String>,
+    pub(crate) default_name: Option<String>,
+    pub(crate) artist_string: Option<String>,
+    pub(crate) song_type: Option<String>,
+    pub(crate) original_version_id: Option<u64>,
+    pub(crate) length_seconds: Option<u32>,
+    pub(crate) publish_date: Option<String>,
+    #[serde(default)]
+    pub(crate) albums: Vec<VocaAlbumBrief>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VocaAlbumEntry {
-    id: u64,
+pub(crate) struct VocaAlbumBrief {
+    pub(crate) name: String,
+    pub(crate) disc_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VocaAlbumEntry {
+    pub(crate) id: u64,
     name: String,
     artist_string: Option<String>,
     catalog_number: Option<String>,
@@ -554,7 +556,11 @@ fn sync_vocadb_albums(
     Ok(())
 }
 
-fn convert_voca_album_entry(provider: &str, base: &str, item: VocaAlbumEntry) -> CatalogAlbumInput {
+pub(crate) fn convert_voca_album_entry(
+    provider: &str,
+    base: &str,
+    item: VocaAlbumEntry,
+) -> CatalogAlbumInput {
     let mut circle: Option<String> = None;
     let mut circle_aliases = Vec::new();
 
@@ -779,7 +785,7 @@ fn sync_bangumi_rest(
     Ok(())
 }
 
-fn sync_bangumi_official_archive(
+pub(crate) fn sync_bangumi_official_archive(
     http: &Client,
     cache: &MetadataCache,
     opts: &SyncOptions,
@@ -857,7 +863,7 @@ fn discover_latest_bangumi_zip_url(http: &Client) -> Result<String> {
     ))
 }
 
-fn is_valid_zip(path: &Path) -> bool {
+pub(crate) fn is_valid_zip(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -872,7 +878,7 @@ fn is_valid_zip(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn download_resumable_with_curl(url: &str, dest: &Path) -> Result<()> {
+pub(crate) fn download_resumable_with_curl(url: &str, dest: &Path) -> Result<()> {
     let status = Command::new("curl")
         .args([
             "-sS",
@@ -1159,7 +1165,7 @@ fn fetch_with_retry_once(http: &Client, url: &str, bearer: Option<&str>) -> Resu
     Ok(resp.text()?)
 }
 
-fn fetch_with_retry(http: &Client, url: &str, bearer: Option<&str>) -> Result<String> {
+pub(crate) fn fetch_with_retry(http: &Client, url: &str, bearer: Option<&str>) -> Result<String> {
     let mut last_err = None;
     for attempt in 0..4 {
         if attempt > 0 {
@@ -1195,7 +1201,7 @@ fn fetch_with_retry(http: &Client, url: &str, bearer: Option<&str>) -> Result<St
     Err(last_err.unwrap_or_else(|| anyhow!("exhausted retries for {url}")))
 }
 
-fn load_or_init_cursor(
+pub(crate) fn load_or_init_cursor(
     cache: &MetadataCache,
     task_key: &str,
     provider: &str,
@@ -1270,7 +1276,7 @@ fn update_speed_and_eta(
     });
 }
 
-fn split_csv_names(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn split_csv_names(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or("")
         .split(',')
         .map(str::trim)
@@ -1279,7 +1285,7 @@ fn split_csv_names(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn sleep_ms(ms: u64) {
+pub(crate) fn sleep_ms(ms: u64) {
     if ms > 0 {
         thread::sleep(Duration::from_millis(ms));
     }

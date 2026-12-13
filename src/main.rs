@@ -4,6 +4,7 @@ use doujin_music_archiver::cache::MetadataCache;
 use doujin_music_archiver::executor::{
     apply_archive_plan, verify_ffmpeg_available, ExecuteOptions,
 };
+use doujin_music_archiver::incremental::run_incremental_catalog_sync;
 use doujin_music_archiver::models::{ArchivePlan, OutputAudioFormat, ProviderKind};
 use doujin_music_archiver::planner::{build_archive_plan, PlanOptions};
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints};
@@ -172,6 +173,10 @@ enum Commands {
         /// Optional page limit per shard (omit for unlimited full-catalog sync)
         #[arg(long)]
         max_pages: Option<u64>,
+
+        /// Also sweep newly added items (AdditionDate) and edited entries (activityEntries)
+        #[arg(long)]
+        incremental: bool,
     },
 }
 
@@ -355,6 +360,7 @@ fn main() -> Result<()> {
             page_delay_ms,
             bangumi_mirror,
             max_pages,
+            incremental,
         } => {
             drop(cache);
             let sync_opts = SyncOptions {
@@ -366,7 +372,11 @@ fn main() -> Result<()> {
                 page_delay_ms,
                 max_pages_per_task: max_pages,
             };
-            run_full_catalog_sync(&sync_opts)?;
+            if incremental {
+                run_incremental_catalog_sync(&sync_opts)?;
+            } else {
+                run_full_catalog_sync(&sync_opts)?;
+            }
             let cache_after = MetadataCache::open(&cli.cache_db)?;
             let sum = cache_after.catalog_summary()?;
             println!("| Albums | Tracks | Original Songs | Aliases | Lineage Tracks |");

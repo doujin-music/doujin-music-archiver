@@ -2,6 +2,7 @@ pub mod cache;
 pub mod cue;
 pub mod encoding;
 pub mod executor;
+pub mod incremental;
 pub mod models;
 pub mod planner;
 pub mod providers;

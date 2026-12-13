@@ -1,8 +1,10 @@
 use crate::cache::MetadataCache;
 use crate::executor::{apply_archive_plan, ExecuteOptions};
+use crate::incremental::run_incremental_catalog_sync;
 use crate::models::{ApplyReport, ArchivePlan, CoverAction, OutputAudioFormat, ProviderKind};
 use crate::planner::{build_archive_plan, PlanOptions};
 use crate::providers::{ProviderClient, ProviderEndpoints};
+use crate::sync::SyncOptions;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -35,6 +37,7 @@ pub struct ServerConfig {
 struct SharedState {
     plan: Option<ArchivePlan>,
     last_report: Option<ApplyReport>,
+    sync_in_flight: Arc<AtomicBool>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +105,7 @@ pub fn run_server_with_listener(
     let shared = Arc::new(Mutex::new(SharedState {
         plan: initial_plan,
         last_report: None,
+        sync_in_flight: Arc::new(AtomicBool::new(false)),
     }));
 
     while !stop.load(Ordering::Relaxed) {
@@ -280,6 +284,51 @@ fn handle_connection(
                 }
                 Err(e) => write_json_error(&mut stream, 400, &e.to_string())?,
             }
+        }
+        ("POST", "/api/sync/incremental") => {
+            let lock_flag = {
+                let guard = shared.lock().unwrap();
+                Arc::clone(&guard.sync_in_flight)
+            };
+            if lock_flag
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                let busy = json!({ "status": "already_running" }).to_string();
+                write_response(
+                    &mut stream,
+                    200,
+                    "application/json; charset=utf-8",
+                    busy.as_bytes(),
+                )?;
+                return Ok(());
+            }
+
+            let sync_opts = SyncOptions {
+                cache_db: cfg.cache_db.clone(),
+                providers: vec![
+                    ProviderKind::TouhouDb,
+                    ProviderKind::UtaiteDb,
+                    ProviderKind::Bangumi,
+                ],
+                endpoints: cfg.endpoints.clone(),
+                bangumi_token: cfg.bgm_token.clone(),
+                bangumi_mirror_prefix: "https://gh-proxy.com".to_string(),
+                page_delay_ms: 150,
+                max_pages_per_task: Some(15),
+            };
+            thread::spawn(move || {
+                let _ = run_incremental_catalog_sync(&sync_opts);
+                lock_flag.store(false, Ordering::SeqCst);
+            });
+
+            let ok = json!({ "status": "started" }).to_string();
+            write_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                ok.as_bytes(),
+            )?;
         }
         ("GET", "/api/cover") => {
             let a_idx: usize = query

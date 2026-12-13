@@ -278,6 +278,12 @@ impl MetadataCache {
                 started_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sync_watermarks (
+                watermark_key TEXT PRIMARY KEY,
+                watermark_value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )?;
         Ok(())
@@ -1021,6 +1027,146 @@ impl MetadataCache {
         Ok(found.is_some())
     }
 
+    pub fn has_catalog_song(&self, provider: &str, song_id: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM catalog_songs WHERE provider = ?1 AND song_id = ?2",
+                params![provider, song_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn has_circle_source_id(&self, provider: &str, source_id: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM circle_aliases
+                 WHERE source_provider = ?1 AND source_id = ?2
+                 LIMIT 1",
+                params![provider, source_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn get_watermark(&self, key: &str) -> Result<Option<String>> {
+        let val: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT watermark_value FROM sync_watermarks WHERE watermark_key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_watermark(&self, key: &str, value: &str) -> Result<()> {
+        let now = unix_now();
+        self.conn.execute(
+            "INSERT INTO sync_watermarks (watermark_key, watermark_value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(watermark_key) DO UPDATE SET
+               watermark_value = excluded.watermark_value,
+               updated_at = excluded.updated_at",
+            params![key, value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Upsert a single catalog song and backfill any referencing `catalog_tracks` rows.
+    pub fn upsert_catalog_song_and_backfill(&self, s: &CatalogSongInput) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_now();
+        tx.execute(
+            "INSERT INTO catalog_songs (
+                provider, song_id, title, artist, song_type, original_song_id,
+                source_work, length_seconds, publish_date, source_url, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(provider, song_id) DO UPDATE SET
+               title = excluded.title,
+               artist = COALESCE(excluded.artist, catalog_songs.artist),
+               song_type = COALESCE(excluded.song_type, catalog_songs.song_type),
+               original_song_id = COALESCE(
+                   excluded.original_song_id, catalog_songs.original_song_id
+               ),
+               source_work = COALESCE(excluded.source_work, catalog_songs.source_work),
+               length_seconds = COALESCE(
+                   excluded.length_seconds, catalog_songs.length_seconds
+               ),
+               publish_date = COALESCE(excluded.publish_date, catalog_songs.publish_date),
+               source_url = COALESCE(excluded.source_url, catalog_songs.source_url),
+               updated_at = excluded.updated_at",
+            params![
+                s.provider,
+                s.song_id,
+                s.title,
+                s.artist,
+                s.song_type,
+                s.original_song_id,
+                s.source_work,
+                s.length_seconds.map(i64::from),
+                s.publish_date,
+                s.source_url,
+                now,
+            ],
+        )?;
+        let updated_tracks = tx.execute(
+            "UPDATE catalog_tracks
+             SET original_title = ?3,
+                 original_artist = COALESCE(?4, original_artist),
+                 original_work = COALESCE(?5, original_work),
+                 original_url = COALESCE(?6, original_url)
+             WHERE provider = ?1 AND original_song_id = ?2",
+            params![
+                s.provider,
+                s.song_id,
+                s.title,
+                s.artist,
+                s.source_work,
+                s.source_url,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(updated_tracks)
+    }
+
+    /// Upsert a batch of newly added or edited catalog albums + tracks without altering
+    /// initial full-sync offset cursors.
+    pub fn upsert_catalog_albums_batch(&self, albums: &[CatalogAlbumInput]) -> Result<()> {
+        if albums.is_empty() {
+            return Ok(());
+        }
+        let mut dummy = SyncCursorRecord {
+            task_key: "_tmp".to_string(),
+            provider: albums[0].provider.clone(),
+            entity_kind: "incremental".to_string(),
+            next_offset: 0,
+            total_count: None,
+            inserted_items: 0,
+            duplicate_items: 0,
+            failed_pages: 0,
+            status: "running".to_string(),
+            speed_per_sec: 0.0,
+            eta_seconds: None,
+            last_error: None,
+            started_at: unix_now(),
+            updated_at: unix_now(),
+        };
+        if let Some(existing) = self.get_sync_cursor(&format!("{}:incremental", dummy.provider))? {
+            dummy = existing;
+        } else {
+            dummy.task_key = format!("{}:incremental", dummy.provider);
+        }
+        let keep_off = dummy.next_offset;
+        self.commit_albums_page(&mut dummy, albums, keep_off)
+    }
+
     pub fn catalog_summary(&self) -> Result<CatalogSummary> {
         let (total_albums, with_circle, with_cat, with_date, with_cover, sum_tracks): (
             i64,
@@ -1047,7 +1193,16 @@ impl MetadataCache {
                 COALESCE(SUM(track_count), 0)
              FROM catalog_albums",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )?;
 
         let (total_tracks, with_lineage): (i64, i64) = self.conn.query_row(

@@ -4,6 +4,7 @@ use doujin_music_archiver::encoding::{decode_text_bytes, recover_mojibake_str};
 use doujin_music_archiver::executor::{
     apply_archive_plan, verify_ffmpeg_available, ExecuteOptions,
 };
+use doujin_music_archiver::incremental::{normalize_iso_utc, run_incremental_catalog_sync};
 use doujin_music_archiver::models::{OutputAudioFormat, ProviderKind};
 use doujin_music_archiver::planner::{
     build_archive_plan, validate_non_destructive_paths, PlanOptions,
@@ -285,6 +286,24 @@ fn full_catalog_sync_paginates_and_resumes_with_duplicate_tracking() {
     assert_eq!(alb_cur.status, "completed");
     assert_eq!(alb_cur.inserted_items, 1);
     assert_eq!(alb_cur.duplicate_items, 0);
+
+    // Run dynamic incremental sync: discovers newly added album #99 (sort=AdditionDate)
+    // and replays /api/activityEntries edit on album #82 (updated event_name -> Comiket 74 Rev)
+    run_incremental_catalog_sync(&opts).unwrap();
+
+    let cache2 = MetadataCache::open(&cache_path).unwrap();
+    let sum2 = cache2.catalog_summary().unwrap();
+    assert_eq!(sum2.total_albums, 2);
+
+    let (_, rows) = cache2
+        .query_catalog_albums(Some("touhoudb"), Some("ARCD0018"), 10, 0)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].event_name.as_deref(), Some("Comiket 74 Revised"));
+
+    assert!(
+        normalize_iso_utc("2026-12-13T07:37:09.46Z") > normalize_iso_utc("2026-12-13T07:37:09Z")
+    );
 }
 
 #[test]
@@ -615,6 +634,64 @@ fn route_mock_response(path: &str) -> &'static str {
             }"#
         } else {
             r#"{ "totalCount": 1, "items": [] }"#
+        }
+    } else if path.starts_with("/api/activityEntries") {
+        r#"{
+          "items": [{
+            "createDate": "2026-12-13T08:00:00.5Z",
+            "editEvent": "Updated",
+            "entry": { "id": 82, "entryType": "Album" }
+          }]
+        }"#
+    } else if path.starts_with("/api/albums/82") {
+        r#"{
+          "id": 82,
+          "name": "Lovelight",
+          "artistString": "Alstroemeria Records",
+          "catalogNumber": "ARCD0018",
+          "releaseEvent": { "name": "Comiket 74 Revised" },
+          "releaseDate": { "year": 2008, "month": 8, "day": 16 },
+          "artists": [{
+            "categories": "Circle",
+            "artist": {
+              "id": 166,
+              "name": "Alstroemeria Records",
+              "additionalNames": "アルストロメリアレコーズ",
+              "artistType": "Circle"
+            }
+          }],
+          "tracks": [
+            { "discNumber": 1, "trackNumber": 1, "name": "Lovelight" },
+            {
+              "discNumber": 1,
+              "trackNumber": 2,
+              "name": "Bad Apple!!",
+              "song": { "id": 1041, "originalVersionId": 289 }
+            }
+          ]
+        }"#
+    } else if path.starts_with("/api/albums?") && path.contains("sort=AdditionDate") {
+        if path.contains("start=0&") {
+            r#"{
+              "totalCount": 2,
+              "items": [
+                {
+                  "id": 99,
+                  "name": "Dolls",
+                  "artistString": "Alstroemeria Records",
+                  "catalogNumber": "ARCD0020",
+                  "tracks": [{ "discNumber": 1, "trackNumber": 1, "name": "Dolls" }]
+                },
+                {
+                  "id": 82,
+                  "name": "Lovelight",
+                  "catalogNumber": "ARCD0018",
+                  "tracks": []
+                }
+              ]
+            }"#
+        } else {
+            r#"{ "totalCount": 2, "items": [] }"#
         }
     } else if path.starts_with("/api/albums") {
         if path.contains("start=") && !path.contains("start=0&") {

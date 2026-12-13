@@ -324,6 +324,7 @@
       <label class="muted" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
         <input type="checkbox" id="chkAutoRefresh" checked /> 5s自动刷新
       </label>
+      <button class="btn" id="btnIncSync">增量同步</button>
       <button class="btn" id="btnPlan">刷新计划 (Plan)</button>
       <button class="btn primary" id="btnApply">执行无损归档 (Apply)</button>
     </div>
@@ -892,6 +893,23 @@
         loadState();
       }
     }, 5000);
+
+    document.getElementById("btnIncSync").onclick = async () => {
+      const btn = document.getElementById("btnIncSync");
+      btn.disabled = true;
+      document.getElementById("statusToast").textContent = "已触发后台增量同步（拉取最新收录与社区修订）...";
+      try {
+        const r = await fetch("/api/sync/incremental", { method: "POST" });
+        const d = await r.json();
+        setTimeout(() => loadState(
+          d.status === "already_running" ? "增量同步已在后台运行中" : "增量同步已启动，游标实时刷新中"
+        ), 1200);
+      } catch (err) {
+        document.getElementById("statusToast").textContent = `错误: ${err.message}`;
+      } finally {
+        setTimeout(() => { btn.disabled = false; }, 1500);
+      }
+    };
 
     document.getElementById("btnPlan").onclick = async () => {
       const btn = document.getElementById("btnPlan");

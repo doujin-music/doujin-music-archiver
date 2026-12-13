@@ -41,10 +41,11 @@ cargo build --release
   --target /path/to/music-library \
   --plan plan.json
 
-# 6. 全量曲库增量同步（精确记录 start 游标断点续跑，实时事务落盘）
+# 6. 全量曲库初始化同步与后续水位线动态增量更新（AdditionDate 早停 + activityEntries 修订流）
 ./target/release/doujin-music-archiver sync \
   --providers touhoudb,utaitedb,bangumi,vocadb \
-  --page-delay-ms 250
+  --page-delay-ms 250 \
+  --incremental
 
 # 7. 管理社团标准名与异体字别名（手动钉选优先级高于自动抓取）
 ./target/release/doujin-music-archiver cache add-alias \
