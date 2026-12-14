@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { fetchStreamingLinks } from "../api";
 import type { StreamingQuery, StreamingResult } from "../types";
 import { Icon } from "./Icon";
+import { ActionButton } from "./MotionControls";
 import "./streaming.css";
 
 interface Props extends StreamingQuery {
@@ -121,7 +122,7 @@ export function StreamingLinks({ offline, ...query }: Props): ReactElement {
 
   return (
     <div className="streaming">
-      <button
+      <ActionButton
         type="button"
         className="stream-trigger"
         aria-expanded={expanded}
@@ -137,7 +138,7 @@ export function StreamingLinks({ offline, ...query }: Props): ReactElement {
       >
         <Icon name="search" />
         {expanded ? "收起流媒体" : "查找流媒体"}
-      </button>
+      </ActionButton>
       {expanded && (
         <div className="stream-results">
           {offline ? (
@@ -169,9 +170,9 @@ export function StreamingLinks({ offline, ...query }: Props): ReactElement {
                 </>
               )}
               {canRetry && (
-                <button type="button" onClick={search}>
+                <ActionButton type="button" onClick={search}>
                   重新查询
-                </button>
+                </ActionButton>
               )}
             </div>
           )}

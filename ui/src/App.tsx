@@ -1,3 +1,4 @@
+import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   executeApply,
@@ -16,6 +17,7 @@ import { CatalogView } from "./components/CatalogView";
 import { CheckpointsView } from "./components/CheckpointsView";
 import { Icon } from "./components/Icon";
 import type { ViewOptions } from "./components/LibraryControls";
+import { ActionButton } from "./components/MotionControls";
 import { Sidebar, ThemeToggle, useDisplayFlag } from "./components/Navigation";
 import { RightDrawer } from "./components/RightDrawer";
 import type {
@@ -55,6 +57,7 @@ const SEARCH_HINTS: Record<ActiveTab, string> = {
 
 /** Archive console with persistent navigation and detail views. */
 export function App() {
+  const reduceMotion = useReducedMotion();
   const [sidebarHidden, setSidebarHidden] = useDisplayFlag("sidebar-hidden");
   const [tableView, setTableView] = useDisplayFlag("table-view");
   const mainRef = useRef<HTMLElement>(null);
@@ -390,7 +393,7 @@ export function App() {
   const loadError = pageError ? (
     <div className="task-bar" role="alert">
       <span>{pageError}</span>
-      <button
+      <ActionButton
         type="button"
         onClick={() => {
           setPageError("");
@@ -399,7 +402,7 @@ export function App() {
         }}
       >
         重试
-      </button>
+      </ActionButton>
     </div>
   ) : null;
   const viewOptions: ViewOptions = {
@@ -464,7 +467,7 @@ export function App() {
           onCompositionEnd={() => setIsComposing(false)}
         >
           <header className="topbar">
-            <button
+            <ActionButton
               type="button"
               className="icon-button"
               aria-label={sidebarLabel}
@@ -474,7 +477,7 @@ export function App() {
               onClick={() => setSidebarHidden(!sidebarHidden)}
             >
               <Icon name="menu" />
-            </button>
+            </ActionButton>
             <form
               className="search-box"
               role="search"
@@ -494,7 +497,7 @@ export function App() {
                 aria-keyshortcuts="/ Control+k Meta+k"
               />
               {keyword && (
-                <button
+                <ActionButton
                   type="button"
                   className="icon-button"
                   title="清除搜索"
@@ -506,14 +509,14 @@ export function App() {
                   }}
                 >
                   <Icon name="close" />
-                </button>
+                </ActionButton>
               )}
-              <button type="submit" className="search-submit">
+              <ActionButton type="submit" className="search-submit">
                 搜索
-              </button>
+              </ActionButton>
             </form>
             <div className="topbar-actions">
-              <button
+              <ActionButton
                 type="button"
                 className="tool"
                 aria-label="增量同步"
@@ -523,8 +526,8 @@ export function App() {
               >
                 <Icon name="sync" />
                 <span>{state?.sync_running ? "同步中…" : "增量同步"}</span>
-              </button>
-              <button
+              </ActionButton>
+              <ActionButton
                 type="button"
                 className="tool"
                 aria-label="刷新计划"
@@ -534,8 +537,8 @@ export function App() {
               >
                 <Icon name="refresh" />
                 <span>{busyAction === "plan" ? "扫描中…" : "刷新计划"}</span>
-              </button>
-              <button
+              </ActionButton>
+              <ActionButton
                 type="button"
                 className="primary tool"
                 aria-label="执行归档"
@@ -545,8 +548,8 @@ export function App() {
               >
                 <Icon name="archive" />
                 <span>{busyAction === "apply" ? "执行中…" : "执行归档"}</span>
-              </button>
-              <button
+              </ActionButton>
+              <ActionButton
                 type="button"
                 className="icon-button"
                 aria-pressed={autoRefresh}
@@ -555,7 +558,7 @@ export function App() {
                 onClick={() => setAutoRefresh(!autoRefresh)}
               >
                 <Icon name="timer" />
-              </button>
+              </ActionButton>
               <ThemeToggle />
             </div>
           </header>
@@ -565,18 +568,20 @@ export function App() {
               role={banner.isError ? "alert" : "status"}
             >
               <span>{banner.text}</span>
-              <button
+              <ActionButton
                 type="button"
                 className="icon-button"
                 aria-label="关闭提示"
                 onClick={() => setBanner(null)}
               >
                 <Icon name="close" />
-              </button>
+              </ActionButton>
             </div>
           )}
-          <div
+          <motion.div
             className="page-content"
+            initial={reduceMotion ? false : { opacity: 0.5, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
             key={activeTab}
             onKeyDown={(event) => {
               if (
@@ -677,7 +682,7 @@ export function App() {
                 }}
               />
             )}
-          </div>
+          </motion.div>
         </main>
 
         <RightDrawer

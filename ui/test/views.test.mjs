@@ -134,6 +134,31 @@ test("无搜索结果和没有归档计划显示不同操作", async () => {
   assert.match(empty, /打开设置/);
 });
 
+test("没有选中作品时抽屉不会保留可聚焦控件", async () => {
+  const html = await renderView("RightDrawer", {
+    selection: null,
+    state: null,
+  });
+  assert.doesNotMatch(html, /<aside|<button|<input/);
+});
+
+test("视图切换保留原生按钮和唯一的选中状态", async () => {
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("ArchiveTracksView", {
+      ...archive,
+      viewMode,
+    });
+    const label = viewMode === "grid" ? "封面网格" : "紧凑表格";
+    assert.equal(html.match(/aria-pressed="true"/g)?.length, 1);
+    assert.match(
+      html,
+      new RegExp(
+        '<button[^>]*aria-label="' + label + '"[^>]*aria-pressed="true"',
+      ),
+    );
+  }
+});
+
 test("已归档分轨的详情显示曲目和路径，不加载播放器", async () => {
   const html = await renderView("RightDrawer", {
     state: {
@@ -143,6 +168,7 @@ test("已归档分轨的详情显示曲目和路径，不加载播放器", async
     },
     selection: { kind: "track", albumIdx: 0, trackIdx: 1 },
   });
+  assert.match(html, /<aside[^>]*aria-hidden="false"/);
   assert.match(html, /已归档/);
   assert.match(html, /\/library\/春\/若葉\.flac/);
   assert.match(html, /aria-label="按社团筛选 Spring"/);

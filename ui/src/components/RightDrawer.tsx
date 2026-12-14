@@ -1,3 +1,9 @@
+import {
+  AnimatePresence,
+  motion,
+  useIsPresent,
+  useReducedMotion,
+} from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement, ReactNode } from "react";
 import { fetchCatalogTracks, formatCueSec, formatDurationSec } from "../api";
@@ -10,6 +16,7 @@ import type {
   UiStatePayload,
 } from "../types";
 import { Icon } from "./Icon";
+import { ActionButton } from "./MotionControls";
 import { StreamingLinks } from "./StreamingLinks";
 import "./drawer.css";
 
@@ -328,13 +335,13 @@ function AliasForm({
           value={variant}
           onChange={(e) => setVariant(e.target.value)}
         />
-        <button
+        <ActionButton
           type="submit"
           className="primary"
           disabled={saving || !name.trim() || !variant.trim()}
         >
           {saving ? "保存中…" : "保存"}
-        </button>
+        </ActionButton>
       </form>
       {error && <p role="alert">保存或更新计划失败，{error}</p>}
     </section>
@@ -434,46 +441,58 @@ function ArchiveStatus({ archived }: { archived: boolean }): ReactElement {
 }
 
 /** 展示当前专辑或归档分轨，关闭动画期间保留内容并禁用交互。 */
-export function RightDrawer({
-  selection,
+export function RightDrawer({ selection, ...props }: Props): ReactElement {
+  return (
+    <AnimatePresence>
+      {selection && (
+        <DrawerPanel key="details" {...props} selection={selection} />
+      )}
+    </AnimatePresence>
+  );
+}
+
+function DrawerPanel({
+  selection: item,
   state,
   onClose,
   onSelectTrack,
   onPinAliasAndReplan,
   onFilterByCircle,
   onFilterByArtist,
-}: Props): ReactElement | null {
-  const [lastSelection, setLastSelection] = useState(selection);
+}: Props & { selection: NonNullable<DrawerSelection> }): ReactElement {
+  const present = useIsPresent();
+  const reduceMotion = useReducedMotion();
   const drawer = useRef<HTMLElement>(null);
-  const item = selection ?? lastSelection;
-  const catalog = item?.kind === "catalog" ? item.album : null;
+  const catalog = item.kind === "catalog" ? item.album : null;
   const album =
-    item?.kind === "track" ? state?.plan?.albums[item.albumIdx] : null;
-  const track = item?.kind === "track" ? album?.tracks[item.trackIdx] : null;
+    item.kind === "track" ? state?.plan?.albums[item.albumIdx] : null;
+  const track = item.kind === "track" ? album?.tracks[item.trackIdx] : null;
   const albumKey = catalog
     ? `${catalog.provider}:${catalog.album_id}`
     : album?.album_key;
 
   useEffect(() => {
-    if (selection) setLastSelection(selection);
-  }, [selection]);
-
-  useEffect(() => {
     drawer.current?.scrollTo(0, 0);
   }, [albumKey]);
 
-  if (!item) return null;
-
   return (
-    <aside
+    <motion.aside
       ref={drawer}
       className="drawer"
       aria-label={catalog ? "专辑详情" : "归档分轨详情"}
-      aria-hidden={!selection}
-      inert={!selection}
-      onAnimationEnd={(e) => {
-        if (!selection && e.target === e.currentTarget) setLastSelection(null);
-      }}
+      aria-hidden={!present}
+      inert={!present}
+      initial={reduceMotion ? false : { x: "100%", opacity: 0 }}
+      animate={{ x: "0%", opacity: 1 }}
+      exit={{ x: reduceMotion ? "0%" : "100%", opacity: 0 }}
+      transition={
+        reduceMotion
+          ? { duration: 0 }
+          : {
+              duration: present ? 0.28 : 0.22,
+              ease: present ? [0.22, 1, 0.36, 1] : [0.42, 0, 0.58, 1],
+            }
+      }
     >
       <div className="drawer-toolbar">
         <div className="drawer-labels mono">
@@ -501,7 +520,7 @@ export function RightDrawer({
             </>
           )}
         </div>
-        <button
+        <ActionButton
           type="button"
           className="icon-button"
           onClick={onClose}
@@ -509,7 +528,7 @@ export function RightDrawer({
           title="关闭 (Esc)"
         >
           <Icon name="close" />
-        </button>
+        </ActionButton>
       </div>
 
       {catalog && (
@@ -608,6 +627,6 @@ export function RightDrawer({
       {item.kind === "track" && !track && (
         <p className="muted">计划已更新，请重新选择分轨。</p>
       )}
-    </aside>
+    </motion.aside>
   );
 }

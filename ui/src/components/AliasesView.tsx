@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import type { CircleAliasEntry, PagedResponse } from "../types";
 import { PageHeading, Pagination, SourceFilter } from "./LibraryControls";
+import { ActionButton } from "./MotionControls";
 
 interface Props {
   page: PagedResponse<CircleAliasEntry>;
@@ -79,9 +80,9 @@ export function AliasesView({
           onChange={(e) => setAliasesRaw(e.target.value)}
           required
         />
-        <button type="submit" className="primary" disabled={submitting}>
+        <ActionButton type="submit" className="primary" disabled={submitting}>
           钉选别名
-        </button>
+        </ActionButton>
       </form>
       {error && (
         <p className="error-message" role="alert">

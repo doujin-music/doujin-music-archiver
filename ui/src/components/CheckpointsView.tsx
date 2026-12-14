@@ -6,6 +6,7 @@ import type {
   ProviderKind,
   UiStatePayload,
 } from "../types";
+import { ActionButton } from "./MotionControls";
 import "./settings.css";
 
 const ALL_PROVIDERS: ReadonlyArray<{ id: ProviderKind; label: string }> = [
@@ -168,9 +169,9 @@ function ArchiveSettings({
         </div>
       </details>
       <footer>
-        <button type="submit" className="primary" disabled={saving}>
+        <ActionButton type="submit" className="primary" disabled={saving}>
           {saving ? "正在生成计划…" : "保存并生成计划"}
-        </button>
+        </ActionButton>
       </footer>
     </form>
   );
@@ -193,14 +194,14 @@ function CatalogSettings({
     <section className="settings-panel" aria-labelledby="catalog-settings">
       <h2 id="catalog-settings">曲库管理</h2>
       <div className="settings-fields">
-        <button
+        <ActionButton
           type="button"
           className="primary"
           disabled={state.sync_running}
           onClick={onTriggerSync}
         >
           {state.sync_running ? "正在同步…" : "一键增量同步"}
-        </button>
+        </ActionButton>
         <p className="muted">
           本地曲库有 {catalog.total_albums.toLocaleString()} 张专辑、
           {catalog.total_tracks.toLocaleString()} 首曲目、

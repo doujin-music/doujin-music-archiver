@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { ReactElement, ReactNode } from "react";
 import type { CreditFilters, ViewMode } from "../types";
 import { Icon } from "./Icon";
+import { ActionButton, SelectionHighlight } from "./MotionControls";
 import "./library.css";
 
 export interface ViewOptions {
@@ -46,7 +47,7 @@ export function PageHeading({
       {view && (
         <div className="view-toggle" role="group" aria-label="显示方式">
           {VIEW_MODES.map(({ mode, label, icon }) => (
-            <button
+            <ActionButton
               type="button"
               className="icon-button"
               key={mode}
@@ -55,8 +56,11 @@ export function PageHeading({
               aria-pressed={view.viewMode === mode}
               onClick={() => view.onViewModeChange(mode)}
             >
+              {view.viewMode === mode && (
+                <SelectionHighlight group="view-mode" />
+              )}
               <Icon name={icon} />
-            </button>
+            </ActionButton>
           ))}
         </div>
       )}
@@ -108,11 +112,13 @@ export function AlbumCard({
 }) {
   const descriptionId = useId();
   return (
-    <button
+    <ActionButton
       type="button"
       className={selected ? "work-card selected" : "work-card"}
       aria-label={"查看 " + title}
       aria-describedby={children ? descriptionId : undefined}
+      whileHover={{ y: -3 }}
+      whileTap={{ y: 0, scale: 0.985 }}
       onClick={onOpen}
     >
       <span className="work-cover">
@@ -159,7 +165,7 @@ export function AlbumCard({
           )}
         </span>
       </span>
-    </button>
+    </ActionButton>
   );
 }
 
@@ -186,15 +192,17 @@ export function CreditInputs({
             />
           </label>
           {credits[field] && (
-            <button
+            <ActionButton
               type="button"
               className="icon-button"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
               aria-label={"清除" + label + "筛选"}
               title={"清除" + label + "筛选"}
               onClick={() => update(field, "")}
             >
               <Icon name="close" />
-            </button>
+            </ActionButton>
           )}
         </div>
       ))}
@@ -242,13 +250,13 @@ export function Pagination({
 
   return (
     <nav className="pagination" aria-label="页码">
-      <button
+      <ActionButton
         type="button"
         disabled={current <= 1}
         onClick={() => onPageChange(Math.max(0, page.offset - page.limit))}
       >
         <Icon name="left" /> 上一页
-      </button>
+      </ActionButton>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -271,15 +279,15 @@ export function Pagination({
           />
           / {Math.max(1, pages).toLocaleString()} 页
         </label>
-        <button type="submit">跳转</button>
+        <ActionButton type="submit">跳转</ActionButton>
       </form>
-      <button
+      <ActionButton
         type="button"
         disabled={current >= pages}
         onClick={() => onPageChange(page.offset + page.limit)}
       >
         下一页 <Icon name="right" />
-      </button>
+      </ActionButton>
     </nav>
   );
 }

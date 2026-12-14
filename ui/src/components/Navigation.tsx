@@ -1,6 +1,8 @@
+import { motion } from "motion/react";
 import { useLayoutEffect, useState } from "react";
 import type { ActiveTab } from "../types";
 import { Icon } from "./Icon";
+import { ActionButton, SelectionHighlight } from "./MotionControls";
 
 const TABS = [
   { id: "archive", label: "抓轨归档", icon: "music" },
@@ -65,7 +67,7 @@ export function Sidebar({
           </span>
           <span className="brand-name">同人音軌</span>
         </button>
-        <button
+        <ActionButton
           type="button"
           className="icon-button sidebar-toggle"
           onClick={() => setCollapsed(!collapsed)}
@@ -74,11 +76,11 @@ export function Sidebar({
           title={collapseLabel}
         >
           <Icon name="panel" />
-        </button>
+        </ActionButton>
       </div>
       <nav aria-label="主导航">
         {TABS.map(({ id, label, icon }) => (
-          <button
+          <ActionButton
             type="button"
             key={id}
             className="nav-item"
@@ -87,9 +89,10 @@ export function Sidebar({
             aria-current={activeTab === id ? "page" : undefined}
             onClick={() => onNavigate(id)}
           >
+            {activeTab === id && <SelectionHighlight group="sidebar" />}
             <Icon name={icon} />
             <span className="nav-label">{label}</span>
-          </button>
+          </ActionButton>
         ))}
       </nav>
     </aside>
@@ -105,14 +108,20 @@ export function ThemeToggle() {
   }, [light]);
 
   return (
-    <button
+    <ActionButton
       type="button"
       className="icon-button"
       aria-label={label}
       title={label}
       onClick={() => setLight(!light)}
     >
-      <Icon name={light ? "moon" : "sun"} />
-    </button>
+      <motion.span
+        key={label}
+        initial={{ rotate: light ? 40 : -40, opacity: 0 }}
+        animate={{ rotate: 0, opacity: 1 }}
+      >
+        <Icon name={light ? "moon" : "sun"} />
+      </motion.span>
+    </ActionButton>
   );
 }

@@ -10,6 +10,7 @@ import {
   PageHeading,
   type ViewOptions,
 } from "./LibraryControls";
+import { ActionButton } from "./MotionControls";
 
 interface Props extends ViewOptions, CreditFilterProps {
   archivedCount: number;
@@ -174,9 +175,13 @@ export function ArchiveTracksView({
           title="暂无归档计划"
           hint="在设置中选择抓轨源目录和归档目录，扫描后即可查看曲目。"
         >
-          <button type="button" className="primary" onClick={onGoSettings}>
+          <ActionButton
+            type="button"
+            className="primary"
+            onClick={onGoSettings}
+          >
             打开设置
-          </button>
+          </ActionButton>
         </EmptyState>
       </>
     );

@@ -139,8 +139,7 @@ button {
     background-color 160ms,
     color 160ms,
     box-shadow 180ms,
-    border-color 160ms,
-    transform 180ms var(--motion-ease);
+    border-color 160ms;
 }
 
 button:disabled {
@@ -157,12 +156,7 @@ button:disabled {
   button:where(:enabled:hover) {
     border-color: var(--accent);
     box-shadow: 0 3px 10px #0003;
-    transform: translateY(-1px);
   }
-}
-
-button:where(:enabled:active) {
-  transform: scale(0.97);
 }
 
 .icon-button {
@@ -191,7 +185,7 @@ button.primary {
 }
 
 button.active,
-.icon-button[aria-pressed="true"],
+.topbar .icon-button[aria-pressed="true"],
 .icon-button[aria-expanded="false"] {
   background: var(--accent-dim);
   color: var(--accent);
@@ -288,7 +282,6 @@ button.active {
 }
 
 .nav-item {
-  position: relative;
   flex: none;
   width: 100%;
   gap: 12px;
@@ -315,15 +308,35 @@ button.active {
   border-top: 1px solid var(--border);
 }
 
-.nav-item:hover {
+.nav-item:not([aria-current]):hover {
   background-color: var(--panel-alt);
   color: var(--text);
 }
 
-.nav-item[aria-current] {
-  background: var(--accent-dim);
-  border-color: color-mix(in srgb, var(--accent) 23%, transparent);
+.nav-item[aria-current],
+.view-toggle .icon-button[aria-pressed="true"] {
   color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.nav-item,
+.view-toggle .icon-button {
+  position: relative;
+  isolation: isolate;
+}
+
+.selection-highlight {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--accent-dim);
+}
+
+.nav-item .selection-highlight {
+  border: 1px solid color-mix(in srgb, var(--accent) 23%, transparent);
 }
 
 .sidebar.collapsed {
@@ -469,14 +482,6 @@ button.active {
 
 .page-content {
   padding: 27px var(--content-padding) calc(var(--safe-bottom) + 26px);
-  animation: page-in 180ms var(--motion-ease);
-}
-
-@keyframes page-in {
-  from {
-    opacity: 0.4;
-    transform: translateY(4px);
-  }
 }
 
 .page-heading,
@@ -625,11 +630,5 @@ button.active {
   .layout *,
   .layout *::after {
     transition: none;
-  }
-  .page-content {
-    animation: none;
-  }
-  button:enabled:is(:hover, :active) {
-    transform: none;
   }
 }

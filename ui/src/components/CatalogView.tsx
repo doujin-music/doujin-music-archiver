@@ -18,6 +18,7 @@ import {
   SourceFilter,
   type ViewOptions,
 } from "./LibraryControls";
+import { ActionButton } from "./MotionControls";
 
 interface Props extends ViewOptions, CreditFilterProps {
   keyword: string;
@@ -134,7 +135,7 @@ export function CatalogView({
       <div className="filter-strip">
         <SourceFilter value={provider} onChange={onProviderChange} />
         <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
-        <button
+        <ActionButton
           type="button"
           disabled={!summary}
           aria-expanded={expanded}
@@ -142,7 +143,7 @@ export function CatalogView({
           onClick={() => setShowSync(!expanded)}
         >
           曲库统计与同步{hasRunningCursor ? " · 同步中" : ""}
-        </button>
+        </ActionButton>
       </div>
       {expanded && summary && (
         <div className="catalog-stats">
