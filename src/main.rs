@@ -114,7 +114,7 @@ enum Commands {
         ffmpeg_bin: String,
     },
 
-    /// Start the built-in Web console for visual plan inspection, original lineage, and apply
+    /// Serve the HTTP API and the Web console built in ui/dist or DMA_UI_DIR
     Serve {
         /// Listen address for the HTTP Web console
         #[arg(long, default_value = "127.0.0.1:8787")]

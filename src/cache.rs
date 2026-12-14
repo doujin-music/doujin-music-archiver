@@ -1,6 +1,9 @@
+mod search;
+
 use crate::models::{AlbumMetadata, OriginalTrackLineage, ProviderKind, TrackMetadata};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+pub use search::{CatalogSearchMatch, MatchedTrack, SearchField};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -69,6 +72,19 @@ pub struct CatalogSummary {
     pub lineage_pct: f64,
 }
 
+/// Album search criteria. Blank values leave a field unrestricted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CatalogAlbumFilters<'a> {
+    /// Exact source identifier, such as `vocadb`.
+    pub provider: Option<&'a str>,
+    /// Space-separated terms across album metadata and a single track.
+    pub keyword: Option<&'a str>,
+    /// Text in the circle name.
+    pub circle: Option<&'a str>,
+    /// Text in the album artist or a track artist.
+    pub artist: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogAlbumRow {
     pub provider: String,
@@ -82,6 +98,9 @@ pub struct CatalogAlbumRow {
     pub cover_url: Option<String>,
     pub track_count: u32,
     pub source_url: Option<String>,
+    /// Best match, omitted for unfiltered browsing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_match: Option<CatalogSearchMatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1369,6 +1388,7 @@ impl MetadataCache {
         })
     }
 
+    /// Return the total and a page of albums by source and keyword.
     pub fn query_catalog_albums(
         &self,
         provider: Option<&str>,
@@ -1376,58 +1396,15 @@ impl MetadataCache {
         limit: usize,
         offset: usize,
     ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
-        let p_filter = provider
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("");
-        let kw = keyword
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("");
-        let like_pat = format!("%{kw}%");
-
-        let total: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM catalog_albums
-             WHERE (?1 = '' OR provider = ?1)
-               AND (?2 = '' OR title LIKE ?3 OR circle LIKE ?3 OR catalog_number LIKE ?3)",
-            params![p_filter, kw, like_pat],
-            |r| r.get(0),
-        )?;
-
-        let mut stmt = self.conn.prepare(
-            "SELECT provider, album_id, title, circle, album_artist, catalog_number,
-                    event_name, release_date, cover_url, track_count, source_url
-             FROM catalog_albums
-             WHERE (?1 = '' OR provider = ?1)
-               AND (?2 = '' OR title LIKE ?3 OR circle LIKE ?3 OR catalog_number LIKE ?3)
-             ORDER BY updated_at DESC, album_id DESC
-             LIMIT ?4 OFFSET ?5",
-        )?;
-
-        let rows = stmt.query_map(
-            params![p_filter, kw, like_pat, limit.min(200) as i64, offset as i64],
-            |r| {
-                Ok(CatalogAlbumRow {
-                    provider: r.get(0)?,
-                    album_id: r.get(1)?,
-                    title: r.get(2)?,
-                    circle: r.get(3)?,
-                    album_artist: r.get(4)?,
-                    catalog_number: r.get(5)?,
-                    event_name: r.get(6)?,
-                    release_date: r.get(7)?,
-                    cover_url: r.get(8)?,
-                    track_count: r.get::<_, i64>(9)? as u32,
-                    source_url: r.get(10)?,
-                })
+        self.query_filtered_catalog_albums(
+            CatalogAlbumFilters {
+                provider,
+                keyword,
+                ..Default::default()
             },
-        )?;
-
-        let mut list = Vec::new();
-        for row in rows {
-            list.push(row?);
-        }
-        Ok((total as u64, list))
+            limit,
+            offset,
+        )
     }
 
     pub fn get_catalog_album_tracks(

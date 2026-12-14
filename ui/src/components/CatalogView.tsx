@@ -1,15 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { ReactElement } from "react";
 import { formatEta } from "../api";
 import type {
   CatalogAlbumRow,
+  CatalogSearchMatch,
   CatalogSummary,
   PagedResponse,
   SyncCursorRecord,
-  ViewMode,
 } from "../types";
+import {
+  AlbumCard,
+  type CreditFilterProps,
+  CreditInputs,
+  EmptyState,
+  PageHeading,
+  Pagination,
+  SourceFilter,
+  type ViewOptions,
+} from "./LibraryControls";
 
-interface Props {
-  summary: CatalogSummary;
+interface Props extends ViewOptions, CreditFilterProps {
+  keyword: string;
+  loading?: boolean;
+  loadError?: ReactElement | null;
+  summary?: CatalogSummary;
   syncCursors: SyncCursorRecord[];
   page: PagedResponse<CatalogAlbumRow>;
   provider: string;
@@ -19,7 +33,74 @@ interface Props {
   onSelectAlbum: (album: CatalogAlbumRow) => void;
 }
 
+const MATCH_LABELS: Record<CatalogSearchMatch["field"], string> = {
+  title: "专辑",
+  catalog_number: "盘号",
+  circle: "社团",
+  album_artist: "专辑艺术家",
+  event: "展会",
+  track: "曲目",
+  artist: "歌手",
+  original_title: "原曲",
+  original_artist: "原作者",
+  original_work: "原作",
+};
+
+const INDEX_HINT_DELAY_MS = 1500;
+
+function SearchHint(): ReactElement | null {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setVisible(true),
+      INDEX_HINT_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!visible) return null;
+  return (
+    <p className="muted" role="status">
+      首次搜索或同步后需要更新本地索引，大型曲库可能需要一些时间。
+    </p>
+  );
+}
+
+function matchPreview(album: CatalogAlbumRow): ReactElement | null {
+  const match = album.search_match;
+  if (!match) return null;
+  const { field, value, track, track_count: count } = match;
+  const creator = album.circle || album.album_artist;
+  const visible = [album.title, album.catalog_number, creator];
+  if (!track && visible.includes(value)) return null;
+
+  const reason = MATCH_LABELS[field] + " " + value;
+  const summary = track
+    ? `${track.disc_number}-${String(track.track_number).padStart(2, "0")} · ${track.title}`
+    : reason;
+  return (
+    <span className="catalog-match">
+      <span className="catalog-match-line">
+        <span title={summary}>{summary}</span>
+        {count > 1 && <span>另有 {count - 1} 首</span>}
+      </span>
+      {track && field !== "track" && (
+        <span className="catalog-match-detail" title={reason}>
+          {reason}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Displays the local catalog alongside optional sync statistics. */
 export function CatalogView({
+  viewMode,
+  onViewModeChange,
+  keyword,
+  loading,
+  loadError,
+  credits,
+  onCreditsChange,
   summary,
   syncCursors,
   page,
@@ -32,270 +113,215 @@ export function CatalogView({
   const hasRunningCursor = syncCursors.some(
     (c) => c.status === "running" || c.status === "downloading_archive",
   );
-  const [showSync, setShowSync] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<ViewMode>("table");
-
-  const currentPage = Math.floor(page.offset / page.limit) + 1;
-  const totalPages = Math.max(1, Math.ceil(page.total / page.limit));
+  const [showSync, setShowSync] = useState<boolean | null>(null);
+  const expanded = showSync ?? hasRunningCursor;
+  const failed = Boolean(loadError) && page.items.length === 0;
+  const count = loading ? "搜索中…" : page.total.toLocaleString() + " 张专辑";
+  const filtered = Boolean(
+    keyword.trim() ||
+      provider ||
+      credits.circle.trim() ||
+      credits.artist.trim(),
+  );
 
   return (
-    <div className="pane-fade">
+    <>
+      <PageHeading
+        title="全量曲库"
+        count={failed ? "" : count}
+        view={{ viewMode, onViewModeChange }}
+      />
       <div className="filter-strip">
-        <select
-          className="ctrl-select"
-          value={provider}
-          onChange={(e) => onProviderChange(e.target.value)}
-          style={{ width: 122 }}
+        <SourceFilter value={provider} onChange={onProviderChange} />
+        <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
+        <button
+          type="button"
+          disabled={!summary}
+          aria-expanded={expanded}
+          className={expanded ? "active" : undefined}
+          onClick={() => setShowSync(!expanded)}
         >
-          <option value="">全部数据源</option>
-          <option value="touhoudb">TouhouDB</option>
-          <option value="vocadb">VocaDB</option>
-          <option value="utaitedb">UtaiteDB</option>
-          <option value="bangumi">Bangumi</option>
-        </select>
-
-        <div className="kpis">
-          <span className="kpi ok">
-            全库 <b>{summary.total_albums.toLocaleString()}</b> 碟
-          </span>
-          <span className="kpi">
-            社团率 <b>{summary.circle_non_empty_pct}%</b>
-          </span>
-          <span className="kpi">
-            盘号率 <b>{summary.catalog_no_non_empty_pct}%</b>
-          </span>
-          <span className="kpi">
-            日期率 <b>{summary.release_date_non_empty_pct}%</b>
-          </span>
-          <span className="kpi">
-            封面率 <b>{summary.cover_non_empty_pct}%</b>
-          </span>
-          <span className="kpi">
-            均轨/碟 <b>{summary.avg_tracks_per_album}</b>
-          </span>
-          <span className="kpi">
-            原曲溯源{" "}
-            <b>
-              {summary.tracks_with_lineage.toLocaleString()} (
-              {summary.lineage_pct}%)
-            </b>
-          </span>
-        </div>
-
-        <div className="filter-right">
-          <button
-            type="button"
-            className={`btn ${showSync || hasRunningCursor ? "active" : ""}`}
-            onClick={() => setShowSync((v) => !v)}
-          >
-            采集分片 ({syncCursors.length}){hasRunningCursor ? " · 同步中" : ""}
-          </button>
-          <span className="muted">共 {page.total.toLocaleString()} 张</span>
-          <button
-            type="button"
-            className={`btn ${viewMode === "table" ? "active" : ""}`}
-            onClick={() => setViewMode("table")}
-          >
-            紧凑表格
-          </button>
-          <button
-            type="button"
-            className={`btn ${viewMode === "grid" ? "active" : ""}`}
-            onClick={() => setViewMode("grid")}
-          >
-            封面网格
-          </button>
-        </div>
+          曲库统计与同步{hasRunningCursor ? " · 同步中" : ""}
+        </button>
       </div>
+      {expanded && summary && (
+        <div className="catalog-stats">
+          <div className="kpis">
+            <span className="kpi ok">
+              全库 <b>{summary.total_albums.toLocaleString()}</b> 碟
+            </span>
+            <span className="kpi">
+              社团率 <b>{summary.circle_non_empty_pct}%</b>
+            </span>
+            <span className="kpi">
+              盘号率 <b>{summary.catalog_no_non_empty_pct}%</b>
+            </span>
+            <span className="kpi">
+              日期率 <b>{summary.release_date_non_empty_pct}%</b>
+            </span>
+            <span className="kpi">
+              封面率 <b>{summary.cover_non_empty_pct}%</b>
+            </span>
+            <span className="kpi">
+              平均轨数 <b>{summary.avg_tracks_per_album}</b>
+            </span>
+            <span className="kpi">
+              原曲溯源{" "}
+              <b>
+                {summary.tracks_with_lineage.toLocaleString()} (
+                {summary.lineage_pct}%)
+              </b>
+            </span>
+          </div>
 
-      {(showSync || hasRunningCursor) && syncCursors.length > 0 && (
+          {syncCursors.length > 0 && (
+            <div className="table-wrap">
+              <table className="compact-table sync-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: "20%" }}>采集分片任务</th>
+                    <th style={{ width: 92 }}>状态</th>
+                    <th style={{ width: "22%" }}>当前进度 (游标 / 总数)</th>
+                    <th style={{ width: "11%" }}>已入库</th>
+                    <th style={{ width: "11%" }}>重复跳过</th>
+                    <th style={{ width: 72 }}>失败页</th>
+                    <th style={{ width: 88 }}>速度</th>
+                    <th style={{ width: 116 }}>预计剩余 (ETA)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {syncCursors.map((c) => {
+                    const tot = c.total_count ?? 0;
+                    const pct =
+                      tot > 0
+                        ? `${Math.min(100, (c.next_offset / tot) * 100).toFixed(1)}%`
+                        : "—";
+                    const badgeCls =
+                      c.status === "completed"
+                        ? "tag-ok"
+                        : c.status === "running" ||
+                            c.status === "downloading_archive"
+                          ? "tag-info"
+                          : "tag-warn";
+                    return (
+                      <tr
+                        key={c.task_key}
+                        title={c.last_error ? `最近异常: ${c.last_error}` : ""}
+                        style={{ cursor: "default" }}
+                      >
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {c.task_key}
+                        </td>
+                        <td>
+                          <span className={`tag ${badgeCls}`}>{c.status}</span>
+                        </td>
+                        <td className="mono">
+                          {c.next_offset.toLocaleString()} /{" "}
+                          {tot ? tot.toLocaleString() : "?"} ({pct})
+                        </td>
+                        <td>{c.inserted_items.toLocaleString()}</td>
+                        <td>{c.duplicate_items.toLocaleString()}</td>
+                        <td>{c.failed_pages}</td>
+                        <td className="mono">
+                          {c.speed_per_sec ? `${c.speed_per_sec}/s` : "—"}
+                        </td>
+                        <td className="mono">{formatEta(c.eta_seconds)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {loadError}
+      {loading && filtered && <SearchHint />}
+      {loading || failed ? null : page.items.length === 0 ? (
+        <EmptyState
+          title={filtered ? "暂无匹配专辑" : "曲库为空"}
+          hint={
+            filtered
+              ? "试试其他关键词，或调整数据源、社团和歌手筛选。"
+              : "可通过顶部的增量同步更新本地曲库。"
+          }
+        />
+      ) : viewMode === "table" ? (
         <div className="table-wrap">
-          <table className="compact-table">
+          <table className="compact-table catalog-table">
             <thead>
               <tr>
-                <th style={{ width: "20%" }}>采集分片任务</th>
-                <th style={{ width: 92 }}>状态</th>
-                <th style={{ width: "22%" }}>当前进度 (游标 / 总数)</th>
-                <th style={{ width: "11%" }}>已入库</th>
-                <th style={{ width: "11%" }}>重复跳过</th>
-                <th style={{ width: 72 }}>失败页</th>
-                <th style={{ width: 88 }}>速度</th>
-                <th style={{ width: 96 }}>预计剩余 (ETA)</th>
+                <th style={{ width: 95 }}>数据源</th>
+                <th style={{ width: 108 }}>盘号</th>
+                <th>专辑名称</th>
+                <th style={{ width: "22%" }}>社团 / 专辑艺术家</th>
+                <th style={{ width: 58 }}>音轨</th>
+                <th style={{ width: 108 }}>发售日期</th>
+                <th style={{ width: "14%" }}>展会</th>
               </tr>
             </thead>
             <tbody>
-              {syncCursors.map((c) => {
-                const tot = c.total_count ?? 0;
-                const pct =
-                  tot > 0
-                    ? `${Math.min(100, (c.next_offset / tot) * 100).toFixed(1)}%`
-                    : "—";
-                const badgeCls =
-                  c.status === "completed"
-                    ? "tag-ok"
-                    : c.status === "running" ||
-                        c.status === "downloading_archive"
-                      ? "tag-info"
-                      : "tag-warn";
+              {page.items.map((alb) => {
+                const rowKey = `${alb.provider}:${alb.album_id}`;
+                const isSelected = selectedAlbumKey === rowKey;
                 return (
                   <tr
-                    key={c.task_key}
-                    title={c.last_error ? `最近异常: ${c.last_error}` : ""}
-                    style={{ cursor: "default" }}
+                    key={rowKey}
+                    className={isSelected ? "selected" : undefined}
+                    onClick={() => onSelectAlbum(alb)}
                   >
-                    <td className="mono" style={{ fontWeight: 600 }}>
-                      {c.task_key}
-                    </td>
                     <td>
-                      <span className={`tag ${badgeCls}`}>{c.status}</span>
+                      <span className="tag tag-info">{alb.provider}</span>
                     </td>
-                    <td className="mono">
-                      {c.next_offset.toLocaleString()} /{" "}
-                      {tot ? tot.toLocaleString() : "?"} ({pct})
+                    <td className="mono muted">{alb.catalog_number || "—"}</td>
+                    <td title={alb.title}>
+                      <button type="button" className="item-title">
+                        <span>{alb.title}</span>
+                        {matchPreview(alb)}
+                      </button>
                     </td>
-                    <td>{c.inserted_items.toLocaleString()}</td>
-                    <td>{c.duplicate_items.toLocaleString()}</td>
-                    <td>{c.failed_pages}</td>
-                    <td className="mono">
-                      {c.speed_per_sec ? `${c.speed_per_sec}/s` : "—"}
+                    <td title={alb.album_artist || alb.circle || ""}>
+                      {alb.circle || alb.album_artist || "—"}
                     </td>
-                    <td className="mono">{formatEta(c.eta_seconds)}</td>
+                    <td className="mono">{alb.track_count}</td>
+                    <td className="mono muted">{alb.release_date || "—"}</td>
+                    <td className="muted" title={alb.event_name || ""}>
+                      {alb.event_name || "—"}
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
-      )}
-
-      {viewMode === "table" ? (
-        <div className="table-wrap">
-          <table className="compact-table catalog-table">
-            <thead>
-              <tr>
-                <th style={{ width: 78 }}>数据源</th>
-                <th style={{ width: 108 }}>盘号</th>
-                <th>专辑名称</th>
-                <th style={{ width: "22%" }}>社团 / 厂牌</th>
-                <th style={{ width: 58 }}>音轨</th>
-                <th style={{ width: 92 }}>发售日期</th>
-                <th style={{ width: "14%" }}>展会</th>
-              </tr>
-            </thead>
-            <tbody>
-              {page.items.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="muted"
-                    style={{ textAlign: "center", padding: "22px 0" }}
-                  >
-                    当前筛选无结果
-                  </td>
-                </tr>
-              ) : (
-                page.items.map((alb) => {
-                  const rowKey = `${alb.provider}:${alb.album_id}`;
-                  const isSelected = selectedAlbumKey === rowKey;
-                  return (
-                    <tr
-                      key={rowKey}
-                      className={isSelected ? "selected" : undefined}
-                      onClick={() => onSelectAlbum(alb)}
-                    >
-                      <td>
-                        <span className="tag tag-info">{alb.provider}</span>
-                      </td>
-                      <td className="mono muted">
-                        {alb.catalog_number || "—"}
-                      </td>
-                      <td title={alb.title}>
-                        <span className="item-title">{alb.title}</span>
-                      </td>
-                      <td title={alb.album_artist || alb.circle || ""}>
-                        {alb.circle || alb.album_artist || "—"}
-                      </td>
-                      <td className="mono">{alb.track_count}</td>
-                      <td className="mono muted">{alb.release_date || "—"}</td>
-                      <td className="muted" title={alb.event_name || ""}>
-                        {alb.event_name || "—"}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
       ) : (
         <div className="card-grid">
-          {page.items.map((alb) => {
-            const rowKey = `${alb.provider}:${alb.album_id}`;
-            const isSelected = selectedAlbumKey === rowKey;
+          {page.items.map((album) => {
+            const key = album.provider + ":" + album.album_id;
             return (
-              <div
-                key={rowKey}
-                className={`work-card ${isSelected ? "selected" : ""}`}
-                onClick={() => onSelectAlbum(alb)}
-                title={`${alb.title} | ${alb.circle || alb.album_artist || ""}`}
+              <AlbumCard
+                key={key}
+                title={album.title}
+                cover={album.cover_url}
+                number={album.catalog_number}
+                creator={album.circle || album.album_artist}
+                badge={<span className="tag tag-info">{album.provider}</span>}
+                tags={[
+                  album.track_count + " 轨",
+                  album.event_name,
+                  album.release_date,
+                ]}
+                selected={selectedAlbumKey === key}
+                onOpen={() => onSelectAlbum(album)}
               >
-                {alb.cover_url ? (
-                  <img
-                    className="work-card-cover"
-                    src={alb.cover_url}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    alt={alb.title}
-                  />
-                ) : (
-                  <div className="work-card-cover">无封面</div>
-                )}
-                <div className="work-card-body">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 4,
-                    }}
-                  >
-                    <span className="tag tag-info">{alb.provider}</span>
-                    <span className="mono muted">
-                      {alb.catalog_number || `${alb.track_count}轨`}
-                    </span>
-                  </div>
-                  <div className="work-card-title">{alb.title}</div>
-                  <div className="work-card-sub">
-                    {alb.circle || alb.album_artist || "—"}
-                  </div>
-                </div>
-              </div>
+                {matchPreview(album)}
+              </AlbumCard>
             );
           })}
         </div>
       )}
-
-      <div className="pagination">
-        <button
-          type="button"
-          className="btn"
-          disabled={page.offset <= 0}
-          onClick={() => onPageChange(Math.max(0, page.offset - page.limit))}
-        >
-          上一页
-        </button>
-        <span className="muted">
-          第 {currentPage} / {totalPages.toLocaleString()} 页
-        </span>
-        <button
-          type="button"
-          className="btn"
-          disabled={page.offset + page.limit >= page.total}
-          onClick={() => onPageChange(page.offset + page.limit)}
-        >
-          下一页
-        </button>
-      </div>
-    </div>
+      {!loading && <Pagination page={page} onPageChange={onPageChange} />}
+    </>
   );
 }

@@ -4,9 +4,12 @@ import type {
   CatalogAlbumRow,
   CatalogTrackRow,
   CircleAliasEntry,
+  CreditFilters,
   OutputAudioFormat,
   PagedResponse,
   ProviderKind,
+  StreamingQuery,
+  StreamingResult,
   UiStatePayload,
 } from "./types";
 
@@ -22,25 +25,99 @@ async function readJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-export async function fetchUiState(): Promise<UiStatePayload> {
-  const res = await fetch("/api/state");
+/** Cancel outdated status reads when an action requests a newer snapshot. */
+export async function fetchUiState(
+  signal: AbortSignal,
+): Promise<UiStatePayload> {
+  const res = await fetch("/api/state", { signal });
   return readJson<UiStatePayload>(res);
 }
 
-export async function fetchCatalogPage(params: {
-  provider: string;
-  q: string;
-  limit: number;
-  offset: number;
-}): Promise<PagedResponse<CatalogAlbumRow>> {
+/** Detect search changes even when a sync only edits existing rows. */
+export function searchDataChanged(
+  previous: UiStatePayload,
+  next: UiStatePayload,
+): boolean {
+  const before = previous.catalog_summary;
+  const after = next.catalog_summary;
+  if (
+    (previous.sync_running && !next.sync_running) ||
+    before.total_albums !== after.total_albums ||
+    before.total_tracks !== after.total_tracks ||
+    before.tracks_with_lineage !== after.tracks_with_lineage ||
+    before.total_circle_aliases !== after.total_circle_aliases
+  ) {
+    return true;
+  }
+  // The server always returns these cursors in task-key order.
+  return (
+    previous.sync_cursors.length !== next.sync_cursors.length ||
+    next.sync_cursors.some((cursor, index) => {
+      const old = previous.sync_cursors[index];
+      return (
+        old?.task_key !== cursor.task_key ||
+        old.updated_at !== cursor.updated_at
+      );
+    })
+  );
+}
+
+/** Apply all filters before pagination, cancelling superseded requests. */
+export async function fetchCatalogPage(
+  params: CreditFilters & {
+    provider: string;
+    q: string;
+    limit: number;
+    offset: number;
+  },
+  signal: AbortSignal,
+): Promise<PagedResponse<CatalogAlbumRow>> {
   const qs = new URLSearchParams({
     provider: params.provider,
     q: params.q,
+    circle: params.circle.trim(),
+    artist: params.artist.trim(),
     limit: String(params.limit),
     offset: String(params.offset),
   });
-  const res = await fetch(`/api/catalog?${qs.toString()}`);
+  const res = await fetch(`/api/catalog?${qs.toString()}`, { signal });
   return readJson<PagedResponse<CatalogAlbumRow>>(res);
+}
+
+function isStreamingResult(value: unknown): value is StreamingResult {
+  if (!value || typeof value !== "object" || !("status" in value)) return false;
+  if (!("platform" in value) || typeof value.platform !== "string")
+    return false;
+  if (value.status === "failed" || value.status === "not_found") return true;
+  return (
+    value.status === "matched" &&
+    "title" in value &&
+    typeof value.title === "string" &&
+    "artist" in value &&
+    typeof value.artist === "string" &&
+    "album" in value &&
+    typeof value.album === "string" &&
+    "url" in value &&
+    typeof value.url === "string" &&
+    /^https:\/\/(music\.apple\.com|www\.deezer\.com)\//.test(value.url)
+  );
+}
+
+/** Search platforms on demand using only the selected work's metadata. */
+export async function fetchStreamingLinks(
+  { album, title, artist, circle }: StreamingQuery,
+  signal: AbortSignal,
+): Promise<StreamingResult[]> {
+  const qs = new URLSearchParams({ album });
+  if (title) qs.set("title", title);
+  if (artist) qs.set("artist", artist);
+  if (circle) qs.set("circle", circle);
+  const res = await fetch(`/api/streaming?${qs}`, { signal });
+  const results = await readJson<unknown>(res);
+  if (!Array.isArray(results) || !results.every(isStreamingResult)) {
+    throw new Error("流媒体查询返回了无效的结果");
+  }
+  return results;
 }
 
 export async function fetchCatalogTracks(
@@ -52,19 +129,23 @@ export async function fetchCatalogTracks(
   return readJson<CatalogTrackRow[]>(res);
 }
 
-export async function fetchAliasesPage(params: {
-  provider: string;
-  q: string;
-  limit: number;
-  offset: number;
-}): Promise<PagedResponse<CircleAliasEntry>> {
+/** Load one alias page unless its search has been superseded. */
+export async function fetchAliasesPage(
+  params: {
+    provider: string;
+    q: string;
+    limit: number;
+    offset: number;
+  },
+  signal: AbortSignal,
+): Promise<PagedResponse<CircleAliasEntry>> {
   const qs = new URLSearchParams({
     provider: params.provider,
     q: params.q,
     limit: String(params.limit),
     offset: String(params.offset),
   });
-  const res = await fetch(`/api/aliases?${qs.toString()}`);
+  const res = await fetch(`/api/aliases?${qs.toString()}`, { signal });
   return readJson<PagedResponse<CircleAliasEntry>>(res);
 }
 

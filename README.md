@@ -14,6 +14,7 @@
 ## 环境要求
 
 - Rust 1.80+（编译期）
+- Node.js 和 npm（仅构建 Web 控制台时需要）
 - `ffmpeg`（运行 `apply` 执行无损切分、转码与封面内嵌时必需）
 
 ## 快速上手
@@ -34,7 +35,11 @@ cargo build --release
 # 4. 审阅确认后执行无损切分、标签与原曲写入（支持中断后续跑）
 ./target/release/doujin-music-archiver apply --plan plan.json
 
-# 5. 启动内置轻量 Web 控制台（支持单行紧凑审阅、右侧详情抽屉、在线试听与一键归档）
+# 5. 首次使用或更新 Web 控制台后，在项目根目录构建前端
+npm --prefix ui ci
+npm --prefix ui run build
+
+# 启动服务，在浏览器打开 http://127.0.0.1:8787
 ./target/release/doujin-music-archiver serve \
   --bind 127.0.0.1:8787 \
   --source /path/to/raw-rips \
@@ -58,8 +63,46 @@ cargo build --release
 ./target/release/doujin-music-archiver cache stats
 ```
 
-可选环境变量：
+`serve` 默认托管 `ui/dist` 中的 React 构建产物。
+找不到前端时，首页返回 HTTP 503 并提示构建步骤，`/api/*` 仍可使用。
+
+### 可选环境变量
+
+- `DMA_UI_DIR`：指定前端构建目录，目录下应包含 `index.html`。
 - `BGM_ACCESS_TOKEN`：Bangumi API v0 个人令牌（未设置时以公开匿名权限访问）。
+
+### 本地搜索
+
+抓轨归档和全量曲库都能按专辑、曲目、署名、社团、盘号、展会、原曲名、原作者和原作名搜索。
+用空格组合关键词，例如 `凋叶棕 めらみぽっぷ` 或 `Bad Apple!! nomico`。
+每个词都要命中，专辑信息可以和分轨信息组合，但不会用两首不同的分轨凑齐条件。
+数字后缀和前面的词一起匹配，例如 `Concert 1`。
+
+搜索会统一大小写、全半角、平假名与片假名，并识别部分异体字。
+盘号可省略空格和连字符，例如 `RDWL0034` 可以找到 `RDWL-0034`。
+全量曲库会查已登记的社团别名，自动导入的别名与实际社团名冲突时优先保留实际名称。
+手动钉选始终保留为额外候选。
+
+抓轨归档和全量曲库都支持按社团、歌手分别输入部分名称，也可叠加关键词等条件。
+歌手筛选会匹配分轨和专辑艺术家的署名，可能包含制作人，不包括原曲作者字段。
+点击详情中的社团或艺术家名称，可直接在全量曲库中筛选。
+
+全量曲库按专辑返回结果，优先显示盘号、专辑名和曲名的精确匹配，再显示前缀和包含匹配。
+如果命中分轨，封面和表格会显示匹配曲目，打开详情可定位到该轨。
+不输入关键词时保留原有的浏览顺序。
+
+首次使用关键词或署名筛选时，程序会在当前 SQLite 缓存中分批建立搜索表和 FTS5 倒排索引。
+曲库较大时首次搜索需要等待，后续只更新发生变化的专辑。
+长度不足三个字符的查询可以直接扫描预聚合文本，例如 `東方`。
+该索引只用于曲库检索，不影响自动归档匹配。
+
+### 流媒体查询
+
+在专辑或分轨详情点击「查找流媒体」，服务端才会用作品名和署名查询 Apple Music 日本区和 Deezer。
+只发送搜索文字，不上传文件、路径或音频。
+分轨链接要求平台标记为可播放，专辑链接只表示找到了专辑页。
+实际可听范围取决于版本、地区和订阅。
+离线模式下仅显示 Spotify、YouTube Music 和网易云音乐的手动搜索入口，点击会打开外部网站。
 
 ## 开发与测试
 
@@ -69,8 +112,8 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 
-# TypeScript Web 前端构建（构建后 ui/dist 由 `serve` 子命令自动托管）
-cd ui
-npm install
-npm run build
+# TypeScript 类型检查和前端构建
+npm --prefix ui ci
+npm --prefix ui run build
+node --test ui/test/*.test.mjs
 ```

@@ -1,24 +1,439 @@
-import { useEffect, useState } from "react";
-import {
-  fetchCatalogTracks,
-  formatCueSec,
-  formatDurationSec,
-} from "../api";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactElement, ReactNode } from "react";
+import { fetchCatalogTracks, formatCueSec, formatDurationSec } from "../api";
 import type {
+  AlbumPlan,
+  CatalogAlbumRow,
   CatalogTrackRow,
   DrawerSelection,
+  PlannedTrack,
   UiStatePayload,
 } from "../types";
+import { Icon } from "./Icon";
+import { StreamingLinks } from "./StreamingLinks";
+import "./drawer.css";
 
-interface Props {
+interface CreditFilters {
+  onFilterByCircle: (circle: string) => void;
+  onFilterByArtist: (artist: string) => void;
+}
+
+interface Props extends CreditFilters {
   selection: DrawerSelection;
   state: UiStatePayload | null;
   onClose: () => void;
   onSelectTrack: (albumIdx: number, trackIdx: number) => void;
   onPinAliasAndReplan: (canonical: string, alias: string) => Promise<void>;
-  onFilterByCircle: (circle: string) => void;
 }
 
+interface HeaderProps extends CreditFilters {
+  title: string;
+  cover?: string | null;
+  circle?: string | null;
+  artist?: string | null;
+  event?: string | null;
+  date?: string | null;
+  sourceUrl?: string | null;
+  children: ReactNode;
+}
+
+function CreditRow({
+  label,
+  name,
+  onFilter,
+}: {
+  label: "社团" | "专辑艺术家" | "歌手";
+  name?: string | null;
+  onFilter: (name: string) => void;
+}): ReactElement | null {
+  if (!name) return null;
+  // Keep the original credit line while making featured singers selectable.
+  const credits =
+    label === "社团" ? [name] : name.split(/(,\s+|、|\s+feat\.\s*)/i);
+
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>
+        {credits.map((credit, index) =>
+          index % 2 || !credit.trim() ? (
+            credit
+          ) : (
+            <button
+              key={index}
+              type="button"
+              className="credit-link"
+              title={`按${label}筛选`}
+              aria-label={`按${label}筛选 ${credit}`}
+              onClick={() => onFilter(credit)}
+            >
+              {credit}
+            </button>
+          ),
+        )}
+      </dd>
+    </div>
+  );
+}
+
+function AlbumHeader({
+  title,
+  cover,
+  circle,
+  artist,
+  event,
+  date,
+  sourceUrl,
+  onFilterByCircle,
+  onFilterByArtist,
+  children,
+}: HeaderProps): ReactElement {
+  return (
+    <header className="drawer-header">
+      <div className="drawer-hero">
+        <div className="drawer-cover">
+          <Icon name="headphones" />
+          {cover && (
+            <img
+              key={cover}
+              src={cover}
+              referrerPolicy="no-referrer"
+              alt=""
+              onError={(e) => {
+                e.currentTarget.hidden = true;
+              }}
+            />
+          )}
+        </div>
+        <div>
+          <h2 className="drawer-title">{title}</h2>
+          <dl className="drawer-meta">
+            <CreditRow label="社团" name={circle} onFilter={onFilterByCircle} />
+            <CreditRow
+              label="专辑艺术家"
+              name={artist}
+              onFilter={onFilterByArtist}
+            />
+            {date && (
+              <div>
+                <dt>发售</dt>
+                <dd>{date}</dd>
+              </div>
+            )}
+            {event && (
+              <div>
+                <dt>展会</dt>
+                <dd>{event}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+      </div>
+      <dl className="drawer-stats">{children}</dl>
+      {sourceUrl && (
+        <a
+          className="drawer-source"
+          href={sourceUrl}
+          target="_blank"
+          rel="noreferrer"
+        >
+          源站条目
+          <Icon name="external" />
+        </a>
+      )}
+    </header>
+  );
+}
+
+function CatalogDetails({
+  album,
+  offline,
+  onFilterByCircle,
+  onFilterByArtist,
+}: CreditFilters & {
+  album: CatalogAlbumRow;
+  offline: boolean;
+}): ReactElement {
+  const [tracks, setTracks] = useState<CatalogTrackRow[] | null>(null);
+  const [error, setError] = useState("");
+  const { provider, album_id: albumId } = album;
+  const match = album.search_match?.track;
+  const trackList = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTracks(): Promise<void> {
+      try {
+        const rows = await fetchCatalogTracks(provider, albumId);
+        if (!cancelled) setTracks(rows);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+    void loadTracks();
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, albumId]);
+
+  useEffect(() => {
+    if (!match || !tracks) return;
+    const row = trackList.current?.querySelector<HTMLElement>(
+      '[aria-current="true"]',
+    );
+    const panel = row?.offsetParent;
+    if (!row || !(panel instanceof HTMLElement)) return;
+    // Only scroll the drawer, even while it slides across the workspace.
+    panel.scrollTop =
+      row.offsetTop - (panel.clientHeight - row.offsetHeight) / 2;
+  }, [match, tracks]);
+
+  const count = tracks?.length || album.track_count;
+
+  return (
+    <>
+      <AlbumHeader
+        title={album.title}
+        cover={album.cover_url}
+        circle={album.circle}
+        artist={album.album_artist}
+        event={album.event_name}
+        date={album.release_date}
+        sourceUrl={album.source_url}
+        onFilterByCircle={onFilterByCircle}
+        onFilterByArtist={onFilterByArtist}
+      >
+        <div>
+          <dt>盘号</dt>
+          <dd>{album.catalog_number || "—"}</dd>
+        </div>
+        <div>
+          <dt>音轨</dt>
+          <dd>{count}</dd>
+        </div>
+      </AlbumHeader>
+      <StreamingLinks
+        album={album.title}
+        artist={album.album_artist}
+        circle={album.circle}
+        offline={offline}
+      />
+      <section className="drawer-section" ref={trackList}>
+        <h3>分轨与原曲溯源 ({count})</h3>
+        {error && <p role="alert">读取分轨失败，{error}</p>}
+        {!error && !tracks && <p className="muted">正在读取分轨明细…</p>}
+        {tracks?.length === 0 && <p className="muted">暂无分轨明细</p>}
+        {tracks?.map((track) => (
+          <div
+            key={`${track.disc_number}-${track.track_number}`}
+            className="tree-track"
+            aria-current={
+              match?.disc_number === track.disc_number &&
+              match.track_number === track.track_number
+            }
+          >
+            <div className="tree-track-row">
+              <span className="tree-track-name" title={track.title}>
+                <span className="mono muted">
+                  {track.disc_number}-
+                  {String(track.track_number).padStart(2, "0")}{" "}
+                </span>
+                {track.title}
+              </span>
+              <span className="mono muted">
+                {formatDurationSec(track.duration_seconds)}
+              </span>
+            </div>
+            {track.artist && (
+              <dl className="drawer-meta">
+                <CreditRow
+                  label="歌手"
+                  name={track.artist}
+                  onFilter={onFilterByArtist}
+                />
+              </dl>
+            )}
+            {track.original_title && (
+              <div className="tree-track-sub">
+                原曲{" "}
+                {track.original_url ? (
+                  <a href={track.original_url} target="_blank" rel="noreferrer">
+                    {track.original_title}
+                  </a>
+                ) : (
+                  track.original_title
+                )}
+                {track.original_artist && ` · ${track.original_artist}`}
+                {track.original_work && ` (${track.original_work})`}
+              </div>
+            )}
+            <div className="drawer-track-links">
+              <StreamingLinks
+                title={track.title}
+                album={album.title}
+                artist={track.artist || album.album_artist}
+                circle={album.circle}
+                offline={offline}
+              />
+            </div>
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+function AliasForm({
+  canonical,
+  alias,
+  onPin,
+}: {
+  canonical: string;
+  alias: string;
+  onPin: Props["onPinAliasAndReplan"];
+}): ReactElement {
+  const [name, setName] = useState(canonical);
+  const [variant, setVariant] = useState(alias);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function saveAlias(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await onPin(name.trim(), variant.trim());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="drawer-section">
+      <h3>社团标准名钉选</h3>
+      <form className="drawer-form" onSubmit={saveAlias}>
+        <input
+          aria-label="归一标准主名"
+          placeholder="归一标准主名"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <input
+          aria-label="当前异体名"
+          placeholder="当前异体名"
+          value={variant}
+          onChange={(e) => setVariant(e.target.value)}
+        />
+        <button
+          type="submit"
+          className="primary"
+          disabled={saving || !name.trim() || !variant.trim()}
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
+      </form>
+      {error && <p role="alert">保存或更新计划失败，{error}</p>}
+    </section>
+  );
+}
+
+function TrackMetadata({
+  album,
+  track,
+  offline,
+  onFilterByArtist,
+}: {
+  album: AlbumPlan;
+  track: PlannedTrack;
+  offline: boolean;
+  onFilterByArtist: CreditFilters["onFilterByArtist"];
+}): ReactElement {
+  const { tags, action } = track;
+  const split =
+    action.mode === "split_from_cue"
+      ? `CUE 采样切分 (${formatCueSec(action.start_sec)} → ${formatCueSec(action.end_sec)})`
+      : `单曲转封装 (${track.output_format.toUpperCase()})`;
+
+  return (
+    <section className="drawer-section">
+      <h3>
+        当前分轨 #{String(track.track_number).padStart(2, "0")} · {tags.title}
+      </h3>
+      <dl className="drawer-meta">
+        <CreditRow
+          label="歌手"
+          name={tags.artist}
+          onFilter={onFilterByArtist}
+        />
+        <div>
+          <dt>原曲标题</dt>
+          <dd>{tags.original_title || "—"}</dd>
+        </div>
+        <div>
+          <dt>原作者</dt>
+          <dd>{tags.original_artist || "—"}</dd>
+        </div>
+        <div>
+          <dt>原作 / 出处</dt>
+          <dd>{tags.original_work || "—"}</dd>
+        </div>
+        <div>
+          <dt>原曲链接</dt>
+          <dd>
+            {tags.original_url ? (
+              <a href={tags.original_url} target="_blank" rel="noreferrer">
+                {tags.original_url}
+              </a>
+            ) : (
+              "—"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>切分动作</dt>
+          <dd>{split}</dd>
+        </div>
+        <div>
+          <dt>原目录名</dt>
+          <dd className="mono">{album.folder_hint.raw_folder_name}</dd>
+        </div>
+        <div>
+          <dt>目标路径</dt>
+          <dd className="mono">{track.output_file}</dd>
+        </div>
+        <div>
+          <dt>源 SHA-256</dt>
+          <dd className="mono" title={track.source_sha256}>
+            {track.source_sha256.slice(0, 24)}…
+          </dd>
+        </div>
+      </dl>
+      <div className="drawer-track-links">
+        <StreamingLinks
+          title={tags.title}
+          album={tags.album}
+          artist={tags.artist || tags.album_artist}
+          circle={tags.circle}
+          offline={offline}
+        />
+      </div>
+    </section>
+  );
+}
+
+function ArchiveStatus({ archived }: { archived: boolean }): ReactElement {
+  return (
+    <span className={`tag ${archived ? "tag-ok" : "tag-muted"}`}>
+      {archived ? "已归档" : "待执行"}
+    </span>
+  );
+}
+
+/** 展示当前专辑或归档分轨，关闭动画期间保留内容并禁用交互。 */
 export function RightDrawer({
   selection,
   state,
@@ -26,442 +441,173 @@ export function RightDrawer({
   onSelectTrack,
   onPinAliasAndReplan,
   onFilterByCircle,
-}: Props) {
-  const [catTracks, setCatTracks] = useState<CatalogTrackRow[]>([]);
-  const [loadingTracks, setLoadingTracks] = useState(false);
-
-  const [pinCanon, setPinCanon] = useState("");
-  const [pinAlias, setPinAlias] = useState("");
-  const [pinBusy, setPinBusy] = useState(false);
+  onFilterByArtist,
+}: Props): ReactElement | null {
+  const [lastSelection, setLastSelection] = useState(selection);
+  const drawer = useRef<HTMLElement>(null);
+  const item = selection ?? lastSelection;
+  const catalog = item?.kind === "catalog" ? item.album : null;
+  const album =
+    item?.kind === "track" ? state?.plan?.albums[item.albumIdx] : null;
+  const track = item?.kind === "track" ? album?.tracks[item.trackIdx] : null;
+  const albumKey = catalog
+    ? `${catalog.provider}:${catalog.album_id}`
+    : album?.album_key;
 
   useEffect(() => {
-    if (!selection) return;
+    if (selection) setLastSelection(selection);
+  }, [selection]);
 
-    if (selection.kind === "catalog") {
-      setLoadingTracks(true);
-      fetchCatalogTracks(selection.album.provider, selection.album.album_id)
-        .then((rows) => setCatTracks(rows))
-        .catch(() => setCatTracks([]))
-        .finally(() => setLoadingTracks(false));
-    } else if (selection.kind === "track" && state?.plan) {
-      const alb = state.plan.albums[selection.albumIdx];
-      const trk = alb?.tracks[selection.trackIdx];
-      if (alb && trk) {
-        setPinCanon(trk.tags.circle || "");
-        setPinAlias(alb.folder_hint.circle || trk.tags.circle || "");
-      }
-    }
-  }, [selection, state]);
+  useEffect(() => {
+    drawer.current?.scrollTo(0, 0);
+  }, [albumKey]);
 
-  const isOpen = selection !== null;
+  if (!item) return null;
 
   return (
-    <div className={`drawer-shell ${isOpen ? "open" : ""}`}>
-      <aside className="drawer">
-        {selection?.kind === "track" &&
-          state?.plan &&
-          (() => {
-            const alb = state.plan.albums[selection.albumIdx];
-            const trk = alb?.tracks[selection.trackIdx];
-            if (!alb || !trk) return null;
+    <aside
+      ref={drawer}
+      className="drawer"
+      aria-label={catalog ? "专辑详情" : "归档分轨详情"}
+      aria-hidden={!selection}
+      inert={!selection}
+      onAnimationEnd={(e) => {
+        if (!selection && e.target === e.currentTarget) setLastSelection(null);
+      }}
+    >
+      <div className="drawer-toolbar">
+        <div className="drawer-labels mono">
+          {catalog && (
+            <>
+              #{catalog.album_id}
+              <span className="tag tag-info">{catalog.provider}</span>
+            </>
+          )}
+          {item.kind === "track" && album && track && state && (
+            <>
+              {track.tags.catalog_number || album.album_key.slice(0, 12)}
+              <ArchiveStatus
+                archived={
+                  state.track_exists[`${item.albumIdx}:${item.trackIdx}`] ===
+                  true
+                }
+              />
+              {album.cue_detected_encoding &&
+                album.cue_detected_encoding.toUpperCase() !== "UTF-8" && (
+                  <span className="tag tag-warn">
+                    {album.cue_detected_encoding}
+                  </span>
+                )}
+            </>
+          )}
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onClose}
+          aria-label="关闭详情"
+          title="关闭 (Esc)"
+        >
+          <Icon name="close" />
+        </button>
+      </div>
 
-            const key = `${selection.albumIdx}:${selection.trackIdx}`;
-            const archived = state.track_exists[key] === true;
-            const hasLocalCover =
-              state.cover_exists[String(selection.albumIdx)] === true;
-            const remoteCover = alb.matched_metadata?.cover_url;
-            const conf = alb.matched_metadata
-              ? `${Math.round(alb.matched_metadata.confidence * 100)}%`
-              : null;
+      {catalog && (
+        <CatalogDetails
+          key={albumKey}
+          album={catalog}
+          offline={state?.offline === true}
+          onFilterByCircle={onFilterByCircle}
+          onFilterByArtist={onFilterByArtist}
+        />
+      )}
 
-            const splitDesc =
-              trk.action.mode === "split_from_cue"
-                ? `CUE 采样切分 (${formatCueSec(trk.action.start_sec)} → ${formatCueSec(trk.action.end_sec)})`
-                : `单曲转封装 (${trk.output_format.toUpperCase()})`;
+      {item.kind === "track" && state && album && track && (
+        <>
+          <AlbumHeader
+            title={track.tags.album}
+            cover={
+              state.cover_exists[String(item.albumIdx)]
+                ? `/api/cover?album=${item.albumIdx}`
+                : album.matched_metadata?.cover_url
+            }
+            circle={track.tags.circle}
+            artist={track.tags.album_artist}
+            event={track.tags.event}
+            date={track.tags.date}
+            sourceUrl={track.tags.metadata_url}
+            onFilterByCircle={onFilterByCircle}
+            onFilterByArtist={onFilterByArtist}
+          >
+            <div>
+              <dt>音轨</dt>
+              <dd>{album.tracks.length}</dd>
+            </div>
+            <div>
+              <dt>来源</dt>
+              <dd>{track.tags.metadata_source || "本地 CUE / 目录推断"}</dd>
+            </div>
+            {album.matched_metadata && (
+              <div>
+                <dt>匹配度</dt>
+                <dd>{Math.round(album.matched_metadata.confidence * 100)}%</dd>
+              </div>
+            )}
+          </AlbumHeader>
 
-            return (
-              <>
-                <div className="drawer-top">
-                  <span className="mono">
-                    {trk.tags.catalog_number || alb.album_key.slice(0, 12)}{" "}
-                    <span
-                      className={`tag ${archived ? "tag-ok" : "tag-muted"}`}
-                    >
-                      {archived ? "已归档" : "待执行"}
+          <TrackMetadata
+            key={`${album.album_key}:${item.trackIdx}`}
+            album={album}
+            track={track}
+            offline={state.offline === true}
+            onFilterByArtist={onFilterByArtist}
+          />
+          <AliasForm
+            key={`${album.album_key}:${item.trackIdx}:${track.tags.circle}`}
+            canonical={track.tags.circle ?? ""}
+            alias={album.folder_hint.circle || track.tags.circle || ""}
+            onPin={onPinAliasAndReplan}
+          />
+
+          <section className="drawer-section">
+            <h3>本碟分轨列表 ({album.tracks.length})</h3>
+            {album.tracks.map((entry, index) => (
+              <button
+                key={`${entry.disc_number}-${entry.track_number}`}
+                type="button"
+                className="tree-track"
+                aria-current={index === item.trackIdx}
+                onClick={() => onSelectTrack(item.albumIdx, index)}
+              >
+                <span className="tree-track-row">
+                  <span className="tree-track-name" title={entry.tags.title}>
+                    <span className="mono muted">
+                      {String(entry.track_number).padStart(2, "0")}.{" "}
                     </span>
-                    {alb.cue_detected_encoding &&
-                      alb.cue_detected_encoding.toUpperCase() !== "UTF-8" && (
-                        <span className="tag tag-warn tag-gap">
-                          {alb.cue_detected_encoding}
-                        </span>
-                      )}
+                    {entry.tags.title}
                   </span>
-                  <button type="button" className="btn-xs" onClick={onClose}>
-                    ✕
-                  </button>
-                </div>
-
-                <div className="drawer-scroll">
-                  <div className="drawer-header">
-                    {hasLocalCover ? (
-                      <img
-                        className="drawer-cover"
-                        src={`/api/cover?album=${selection.albumIdx}`}
-                        alt={trk.tags.album}
-                      />
-                    ) : remoteCover ? (
-                      <img
-                        className="drawer-cover"
-                        src={remoteCover}
-                        referrerPolicy="no-referrer"
-                        alt={trk.tags.album}
-                      />
-                    ) : (
-                      <div className="drawer-cover">无封面</div>
-                    )}
-
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="drawer-title" title={trk.tags.album}>
-                        {trk.tags.album}
-                      </div>
-                      <div className="muted" style={{ marginBottom: 3 }}>
-                        社团：
-                        {trk.tags.circle ? (
-                          <a
-                            href="#circle"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              onFilterByCircle(trk.tags.circle!);
-                            }}
-                          >
-                            {trk.tags.circle}
-                          </a>
-                        ) : (
-                          "—"
-                        )}
-                      </div>
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        {[trk.tags.event, trk.tags.date]
-                          .filter(Boolean)
-                          .join(" · ") || "未知展会/日期"}
-                      </div>
-                      <div
-                        className="muted"
-                        style={{ fontSize: 11, marginTop: 2 }}
-                      >
-                        来源：
-                        {trk.tags.metadata_url ? (
-                          <a
-                            href={trk.tags.metadata_url}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {trk.tags.metadata_source}
-                            {conf ? ` (${conf})` : ""} ↗
-                          </a>
-                        ) : (
-                          trk.tags.metadata_source || "本地 CUE / 目录推断"
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="drawer-section">
-                    <div className="drawer-section-title">
-                      <span>
-                        当前分轨 #{String(trk.track_number).padStart(2, "0")} ·{" "}
-                        {trk.tags.title}
-                      </span>
-                    </div>
-                    <div className="kv-grid">
-                      <div className="kv-row">
-                        <div className="kv-k">原曲标题</div>
-                        <div className="kv-v">
-                          {trk.tags.original_title || (
-                            <span className="muted">—</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">原作者</div>
-                        <div className="kv-v">
-                          {trk.tags.original_artist || (
-                            <span className="muted">—</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">原作 / 出处</div>
-                        <div className="kv-v">
-                          {trk.tags.original_work || (
-                            <span className="muted">—</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">原曲链接</div>
-                        <div className="kv-v">
-                          {trk.tags.original_url ? (
-                            <a
-                              href={trk.tags.original_url}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {trk.tags.original_url} ↗
-                            </a>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">切分动作</div>
-                        <div className="kv-v">{splitDesc}</div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">原目录名</div>
-                        <div className="kv-v mono">
-                          {alb.folder_hint.raw_folder_name}
-                        </div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">目标路径</div>
-                        <div className="kv-v mono">{trk.output_file}</div>
-                      </div>
-                      <div className="kv-row">
-                        <div className="kv-k">源 SHA-256</div>
-                        <div className="kv-v mono">
-                          {trk.source_sha256.slice(0, 24)}…
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="drawer-section">
-                    <div className="drawer-section-title">
-                      <span>社团标准名钉选</span>
-                    </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        className="ctrl-input"
-                        style={{ flex: 1, minWidth: 0 }}
-                        placeholder="归一标准主名"
-                        value={pinCanon}
-                        onChange={(e) => setPinCanon(e.target.value)}
-                      />
-                      <input
-                        className="ctrl-input"
-                        style={{ flex: 1, minWidth: 0 }}
-                        placeholder="当前异体名"
-                        value={pinAlias}
-                        onChange={(e) => setPinAlias(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={pinBusy}
-                        onClick={async () => {
-                          if (!pinCanon.trim() || !pinAlias.trim()) return;
-                          setPinBusy(true);
-                          try {
-                            await onPinAliasAndReplan(
-                              pinCanon.trim(),
-                              pinAlias.trim(),
-                            );
-                          } finally {
-                            setPinBusy(false);
-                          }
-                        }}
-                      >
-                        保存
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="drawer-section">
-                    <div className="drawer-section-title">
-                      <span>本碟分轨列表 ({alb.tracks.length})</span>
-                      <span style={{ fontWeight: 400 }}>点击切换查看</span>
-                    </div>
-                    {alb.tracks.map((item, idx) => {
-                      const active = idx === selection.trackIdx;
-                      const done =
-                        state.track_exists[`${selection.albumIdx}:${idx}`] ===
-                        true;
-                      return (
-                        <div
-                          key={`${item.disc_number}-${item.track_number}`}
-                          className={`tree-track ${active ? "playing" : ""}`}
-                          onClick={() =>
-                            onSelectTrack(selection.albumIdx, idx)
-                          }
-                        >
-                          <div className="tree-track-row">
-                            <span className="tree-track-name">
-                              <span className="mono muted">
-                                {String(item.track_number).padStart(2, "0")}.{" "}
-                              </span>
-                              {item.tags.title}
-                            </span>
-                            <span
-                              className={`tag ${done ? "tag-ok" : "tag-muted"}`}
-                            >
-                              {done ? "已归档" : "待执行"}
-                            </span>
-                          </div>
-                          {item.tags.original_title && (
-                            <div className="tree-track-sub">
-                              ↳ 原曲: {item.tags.original_title}
-                              {item.tags.original_artist
-                                ? ` · ${item.tags.original_artist}`
-                                : ""}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            );
-          })()}
-
-        {selection?.kind === "catalog" &&
-          (() => {
-            const alb = selection.album;
-            return (
-              <>
-                <div className="drawer-top">
-                  <span className="mono">
-                    <span className="tag tag-info">{alb.provider}</span>{" "}
-                    {alb.catalog_number || `#${alb.album_id}`}
+                  <ArchiveStatus
+                    archived={
+                      state.track_exists[`${item.albumIdx}:${index}`] === true
+                    }
+                  />
+                </span>
+                {entry.tags.original_title && (
+                  <span className="tree-track-sub">
+                    原曲 {entry.tags.original_title}
+                    {entry.tags.original_artist &&
+                      ` · ${entry.tags.original_artist}`}
                   </span>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    {alb.source_url && (
-                      <a
-                        href={alb.source_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ fontSize: 11 }}
-                      >
-                        源站条目 ↗
-                      </a>
-                    )}
-                    <button type="button" className="btn-xs" onClick={onClose}>
-                      ✕
-                    </button>
-                  </div>
-                </div>
+                )}
+              </button>
+            ))}
+          </section>
+        </>
+      )}
 
-                <div className="drawer-scroll">
-                  <div className="drawer-header">
-                    {alb.cover_url ? (
-                      <img
-                        className="drawer-cover"
-                        src={alb.cover_url}
-                        referrerPolicy="no-referrer"
-                        alt={alb.title}
-                      />
-                    ) : (
-                      <div className="drawer-cover">无封面</div>
-                    )}
-
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="drawer-title" title={alb.title}>
-                        {alb.title}
-                      </div>
-                      <div className="muted" style={{ marginBottom: 3 }}>
-                        社团：
-                        {alb.circle ? (
-                          <a
-                            href="#filter-circle"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              onFilterByCircle(alb.circle!);
-                            }}
-                          >
-                            {alb.circle}
-                          </a>
-                        ) : (
-                          alb.album_artist || "—"
-                        )}
-                      </div>
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        {[alb.release_date, alb.event_name]
-                          .filter(Boolean)
-                          .join(" · ") || "未知发售日期"}
-                      </div>
-                      <div
-                        className="muted"
-                        style={{ fontSize: 11, marginTop: 2 }}
-                      >
-                        盘号：{alb.catalog_number || "—"} · 共{" "}
-                        {catTracks.length || alb.track_count} 轨
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="drawer-section">
-                    <div className="drawer-section-title">
-                      <span>
-                        分轨与原曲溯源 ({catTracks.length || alb.track_count})
-                      </span>
-                    </div>
-                    {loadingTracks ? (
-                      <div className="muted">正在读取分轨明细...</div>
-                    ) : catTracks.length === 0 ? (
-                      <div className="muted">暂无分轨明细</div>
-                    ) : (
-                      catTracks.map((t) => (
-                        <div
-                          key={`${t.disc_number}-${t.track_number}`}
-                          className="tree-track"
-                          style={{ cursor: "default" }}
-                        >
-                          <div className="tree-track-row">
-                            <span
-                              className="tree-track-name"
-                              title={t.title}
-                            >
-                              <span className="mono muted">
-                                {t.disc_number}-
-                                {String(t.track_number).padStart(2, "0")}{" "}
-                              </span>
-                              {t.title}
-                            </span>
-                            <span className="mono muted">
-                              {formatDurationSec(t.duration_seconds)}
-                            </span>
-                          </div>
-                          {t.original_title && (
-                            <div className="tree-track-sub">
-                              ↳ 原曲:{" "}
-                              {t.original_url ? (
-                                <a
-                                  href={t.original_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  {t.original_title}
-                                </a>
-                              ) : (
-                                t.original_title
-                              )}
-                              {t.original_artist
-                                ? ` · ${t.original_artist}`
-                                : ""}
-                              {t.original_work ? ` (${t.original_work})` : ""}
-                            </div>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </>
-            );
-          })()}
-      </aside>
-    </div>
+      {item.kind === "track" && !track && (
+        <p className="muted">计划已更新，请重新选择分轨。</p>
+      )}
+    </aside>
   );
 }

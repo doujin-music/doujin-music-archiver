@@ -1,15 +1,38 @@
 export type ProviderKind =
-  | "touhoudb"
-  | "vocadb"
-  | "utaitedb"
+  | "touhou_db"
+  | "voca_db"
+  | "utaite_db"
   | "vgmdb"
   | "bangumi"
-  | "musicbrainz";
+  | "music_brainz";
 
 export type OutputAudioFormat = "flac" | "wav" | "copy";
 
 export type ActiveTab = "archive" | "catalog" | "aliases" | "settings";
 export type ViewMode = "table" | "grid";
+
+export interface CreditFilters {
+  circle: string;
+  artist: string;
+}
+
+export interface StreamingQuery {
+  album: string;
+  title?: string;
+  artist?: string | null;
+  circle?: string | null;
+}
+
+export type StreamingResult =
+  | {
+      platform: string;
+      status: "matched";
+      title: string;
+      artist: string;
+      album: string;
+      url: string;
+    }
+  | { platform: string; status: "failed" | "not_found" };
 
 export interface OriginalTrackLineage {
   title: string;
@@ -232,6 +255,24 @@ export interface UiStatePayload {
   checkpoints: CheckpointRecord[];
 }
 
+/** The best match and the number of distinct tracks matching the query. */
+export interface CatalogSearchMatch {
+  field:
+    | "title"
+    | "catalog_number"
+    | "circle"
+    | "album_artist"
+    | "event"
+    | "track"
+    | "artist"
+    | "original_title"
+    | "original_artist"
+    | "original_work";
+  value: string;
+  track?: Pick<CatalogTrackRow, "disc_number" | "track_number" | "title">;
+  track_count: number;
+}
+
 export interface CatalogAlbumRow {
   provider: string;
   album_id: string;
@@ -244,6 +285,7 @@ export interface CatalogAlbumRow {
   cover_url: string | null;
   track_count: number;
   source_url: string | null;
+  search_match?: CatalogSearchMatch;
 }
 
 export interface CatalogTrackRow {

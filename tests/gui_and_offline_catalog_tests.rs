@@ -6,20 +6,17 @@ use doujin_music_archiver::planner::{build_archive_plan, PlanOptions};
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints};
 use doujin_music_archiver::server::{run_server_with_listener, ServerConfig};
 use encoding_rs::SHIFT_JIS;
+use reqwest::blocking::Client;
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 use tempfile::TempDir;
 
-#[test]
-fn offline_plan_resolves_metadata_and_lineage_from_local_catalog() {
-    let tmp = TempDir::new().unwrap();
-    let cache_path = tmp.path().join("offline_catalog.db");
-    let cache = MetadataCache::open(&cache_path).unwrap();
-
+fn seed_offline_catalog(cache: &MetadataCache) {
     let mut sng_cur = SyncCursorRecord {
         task_key: "touhoudb:original_songs".to_string(),
         provider: "touhoudb".to_string(),
@@ -118,7 +115,14 @@ fn offline_plan_resolves_metadata_and_lineage_from_local_catalog() {
             1,
         )
         .unwrap();
+}
 
+#[test]
+fn offline_plan_resolves_metadata_and_lineage_from_local_catalog() {
+    let tmp = TempDir::new().unwrap();
+    let cache_path = tmp.path().join("offline_catalog.db");
+    let cache = MetadataCache::open(&cache_path).unwrap();
+    seed_offline_catalog(&cache);
     let rip_dir = tmp
         .path()
         .join("rips")
@@ -180,6 +184,113 @@ fn offline_plan_resolves_metadata_and_lineage_from_local_catalog() {
     );
 }
 
+struct TestServer {
+    base: String,
+    http: Client,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            worker.join().unwrap().unwrap();
+        }
+    }
+}
+
+fn start_test_server(root: &Path) -> TestServer {
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+
+    let cfg = ServerConfig {
+        cache_db: root.join("cache.db"),
+        source_root: root.join("rips_a"),
+        target_root: root.join("library"),
+        plan_path: root.join("plan.json"),
+        output_format: OutputAudioFormat::Flac,
+        providers: Vec::new(),
+        offline: true,
+        ffmpeg_bin: "ffmpeg".to_string(),
+        endpoints: ProviderEndpoints::default(),
+        bgm_token: None,
+    };
+
+    fs::create_dir_all(&cfg.source_root).unwrap();
+    let worker = thread::spawn(move || run_server_with_listener(listener, cfg, stop_bg));
+    TestServer {
+        base: format!("http://127.0.0.1:{port}"),
+        http,
+        stop,
+        worker: Some(worker),
+    }
+}
+
+#[test]
+fn streaming_uses_live_offline_setting_and_requires_album_online() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    let server = start_test_server(tmp.path());
+    let streaming_url = format!("{}/api/streaming", server.base);
+    for offline in [true, false, true] {
+        server
+            .http
+            .post(format!("{}/api/config", server.base))
+            .json(&serde_json::json!({ "offline": offline, "rebuild_plan": false }))
+            .send()?
+            .error_for_status()?;
+
+        // Keep online requests invalid so this test never needs a provider.
+        let mut request = server.http.get(&streaming_url);
+        if offline {
+            request = request.query(&[("album", "Lovelight")]);
+        }
+        let response = request.send()?;
+        assert_eq!(response.status().as_u16(), if offline { 403 } else { 400 });
+        let body: serde_json::Value = response.json()?;
+        let error = body["error"].as_str().unwrap().to_lowercase();
+        if offline {
+            assert!(
+                error.contains("offline") || error.contains("离线"),
+                "{error}"
+            );
+        } else {
+            assert!(error.contains("album") || error.contains("专辑"), "{error}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn catalog_combines_circle_and_track_artist_query_parameters() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    seed_offline_catalog(&MetadataCache::open(&tmp.path().join("cache.db"))?);
+    let server = start_test_server(tmp.path());
+    for (circle, artist, total) in [
+        ("Alstroemeria Records", "nomico", 1),
+        ("SOUND HOLIC", "nomico", 0),
+        ("Alstroemeria Records", "ZUN", 0),
+    ] {
+        let result: serde_json::Value = server
+            .http
+            .get(format!("{}/api/catalog", server.base))
+            .query(&[("circle", circle), ("artist", artist)])
+            .send()?
+            .error_for_status()?
+            .json()?;
+        assert_eq!(result["total"], total, "{circle} / {artist}");
+        assert_eq!(result["items"].as_array().unwrap().len(), total);
+    }
+    Ok(())
+}
+
 #[test]
 fn server_dynamic_config_and_aliases_pagination() {
     let tmp = TempDir::new().unwrap();
@@ -191,31 +302,8 @@ fn server_dynamic_config_and_aliases_pagination() {
     write_tiny_wav(&rip1.join("01. Lovelight.wav"));
     write_tiny_wav(&rip2.join("01. Dolls.wav"));
     write_tiny_wav(&rip2.join("02. Phantom.wav"));
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_bg = Arc::clone(&stop);
-
-    let cfg = ServerConfig {
-        cache_db: tmp.path().join("cache.db"),
-        source_root: tmp.path().join("rips_a"),
-        target_root: out_dir.clone(),
-        plan_path: tmp.path().join("plan.json"),
-        output_format: OutputAudioFormat::Flac,
-        providers: Vec::new(),
-        offline: true,
-        ffmpeg_bin: "ffmpeg".to_string(),
-        endpoints: ProviderEndpoints::default(),
-        bgm_token: None,
-    };
-
-    let srv = thread::spawn(move || {
-        run_server_with_listener(listener, cfg, stop_bg).unwrap();
-    });
-
-    let http = reqwest::blocking::Client::new();
-    let base = format!("http://127.0.0.1:{port}");
+    let server = start_test_server(tmp.path());
+    let TestServer { http, base, .. } = &server;
 
     // 1. Reject overlapping source/target via POST /api/config
     let bad_cfg = http
@@ -266,9 +354,6 @@ fn server_dynamic_config_and_aliases_pagination() {
         alias_page["items"][0]["canonical_name"].as_str(),
         Some("SOUND HOLIC")
     );
-
-    stop.store(true, Ordering::Relaxed);
-    let _ = srv.join();
 }
 
 fn write_tiny_wav(path: &Path) {
@@ -290,4 +375,26 @@ fn write_tiny_wav(path: &Path) {
     buf.extend_from_slice(&data_bytes.to_le_bytes());
     buf.resize((44 + data_bytes) as usize, 0u8);
     fs::write(path, buf).unwrap();
+}
+
+#[test]
+fn catalog_http_search_returns_track_evidence_and_validates_input() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    seed_offline_catalog(&MetadataCache::open(&tmp.path().join("cache.db"))?);
+    let server = start_test_server(tmp.path());
+    let url = format!("{}/api/catalog", server.base);
+    let body: serde_json::Value = server
+        .http
+        .get(&url)
+        .query(&[("q", "nomico 東方"), ("circle", "アルストロメリアレコーズ")])
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["search_match"]["track"]["track_number"], 2);
+    for invalid in ["nul\0byte".to_owned(), "あ".repeat(513)] {
+        let response = server.http.get(&url).query(&[("q", invalid)]).send()?;
+        assert_eq!(response.status().as_u16(), 400);
+    }
+    Ok(())
 }

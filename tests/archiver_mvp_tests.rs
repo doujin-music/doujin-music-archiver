@@ -228,8 +228,8 @@ fn web_console_api_serves_state_and_manual_aliases() {
     let http = reqwest::blocking::Client::new();
     let base = format!("http://127.0.0.1:{port}");
 
-    let html = http.get(&base).send().unwrap().text().unwrap();
-    assert!(html.contains("doujin-music-archiver"));
+    let legacy = http.get(format!("{base}/legacy")).send().unwrap();
+    assert_eq!(legacy.status(), reqwest::StatusCode::NOT_FOUND);
 
     let alias_res = http
         .post(format!("{base}/api/aliases"))

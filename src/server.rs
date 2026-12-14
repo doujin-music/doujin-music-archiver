@@ -1,4 +1,6 @@
-use crate::cache::MetadataCache;
+mod streaming;
+
+use crate::cache::{CatalogAlbumFilters, MetadataCache};
 use crate::executor::{apply_archive_plan, ExecuteOptions};
 use crate::incremental::run_incremental_catalog_sync;
 use crate::models::{ApplyReport, ArchivePlan, CoverAction, OutputAudioFormat, ProviderKind};
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-const INDEX_HTML: &str = include_str!("web_ui.html");
+const MAX_SEARCH_CHARS: usize = 512;
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -198,29 +200,6 @@ fn handle_connection(
     let query = parse_query(query_str);
 
     match (method, path) {
-        ("GET", "/") | ("GET", "/index.html") => {
-            if let Some(dist_dir) = discover_ui_dist_dir() {
-                let idx = dist_dir.join("index.html");
-                if idx.is_file() {
-                    serve_static_asset(&mut stream, &idx)?;
-                    return Ok(());
-                }
-            }
-            write_response(
-                &mut stream,
-                200,
-                "text/html; charset=utf-8",
-                INDEX_HTML.as_bytes(),
-            )?;
-        }
-        ("GET", "/legacy") => {
-            write_response(
-                &mut stream,
-                200,
-                "text/html; charset=utf-8",
-                INDEX_HTML.as_bytes(),
-            )?;
-        }
         ("GET", "/api/health") => {
             let payload = json!({ "status": "ok" }).to_string();
             write_response(
@@ -546,10 +525,47 @@ fn handle_connection(
                 write_json_error(&mut stream, 404, "archived track not found")?;
             }
         }
+        ("GET", "/api/streaming") => {
+            let offline = shared
+                .lock()
+                .map_err(|_| anyhow::anyhow!("server state unavailable"))?
+                .offline;
+            if offline {
+                return write_json_error(&mut stream, 403, "离线模式下无法查询流媒体");
+            }
+            let request = match streaming::Search::from_query(&query) {
+                Ok(request) => request,
+                Err(message) => return write_json_error(&mut stream, 400, message),
+            };
+            let results = match request.lookup() {
+                Ok(results) => results,
+                Err(_) => return write_json_error(&mut stream, 503, "无法初始化流媒体查询"),
+            };
+            write_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                &serde_json::to_vec(&results)?,
+            )?;
+        }
         ("GET", "/api/catalog") => {
-            let cache = MetadataCache::open(&cfg.cache_db)?;
-            let prov = query.get("provider").map(String::as_str);
-            let kw = query.get("q").map(String::as_str);
+            let filters = CatalogAlbumFilters {
+                provider: query.get("provider").map(String::as_str),
+                keyword: query.get("q").map(String::as_str),
+                circle: query.get("circle").map(String::as_str),
+                artist: query.get("artist").map(String::as_str),
+            };
+            if [filters.keyword, filters.circle, filters.artist]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains('\0') || s.chars().count() > MAX_SEARCH_CHARS)
+            {
+                return write_json_error(
+                    &mut stream,
+                    400,
+                    &format!("搜索字段不能包含空字符，且每项最多 {MAX_SEARCH_CHARS} 个字符"),
+                );
+            }
             let limit: usize = query
                 .get("limit")
                 .and_then(|s| s.parse().ok())
@@ -558,7 +574,14 @@ fn handle_connection(
                 .get("offset")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
-            let (total, items) = cache.query_catalog_albums(prov, kw, limit, offset)?;
+            let (total, items) = match MetadataCache::open(&cfg.cache_db)
+                .and_then(|cache| cache.query_filtered_catalog_albums(filters, limit, offset))
+            {
+                Ok(page) => page,
+                Err(err) => {
+                    return write_json_error(&mut stream, 500, &format!("曲库搜索失败，{err}"));
+                }
+            };
             let payload = json!({
                 "total": total,
                 "limit": limit,
@@ -587,13 +610,7 @@ fn handle_connection(
             )?;
         }
         ("GET", asset_path) if !asset_path.starts_with("/api/") => {
-            if let Some(dist_dir) = discover_ui_dist_dir() {
-                if let Some(resolved) = resolve_safe_dist_asset(&dist_dir, asset_path) {
-                    serve_static_asset(&mut stream, &resolved)?;
-                    return Ok(());
-                }
-            }
-            write_json_error(&mut stream, 404, "not found")?;
+            serve_ui_asset(&mut stream, discover_ui_dist_dir().as_deref(), asset_path)?;
         }
         _ => {
             write_json_error(&mut stream, 404, "not found")?;
@@ -718,7 +735,28 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn serve_static_asset(stream: &mut TcpStream, path: &Path) -> Result<()> {
+fn serve_ui_asset(stream: &mut impl Write, dist_dir: Option<&Path>, path: &str) -> Result<()> {
+    let path = if path == "/" { "/index.html" } else { path };
+    if let Some(asset) = dist_dir.and_then(|dir| resolve_safe_dist_asset(dir, path)) {
+        return serve_static_asset(stream, &asset);
+    }
+    if path == "/index.html" {
+        return write_response(
+            stream,
+            503,
+            "text/plain; charset=utf-8",
+            concat!(
+                "未找到 Web 控制台。请在项目根目录执行以下命令后刷新页面。\n",
+                "npm --prefix ui ci && npm --prefix ui run build\n\n",
+                "如已构建，请将 DMA_UI_DIR 指向包含 index.html 的构建目录后重启服务。\n",
+            )
+            .as_bytes(),
+        );
+    }
+    write_json_error(stream, 404, "not found")
+}
+
+fn serve_static_asset(stream: &mut impl Write, path: &Path) -> Result<()> {
     let bytes = fs::read(path)?;
     write_response(stream, 200, mime_for_path(path), &bytes)
 }
@@ -815,7 +853,7 @@ fn stream_reader_len(file: &mut File, stream: &mut TcpStream, mut remaining: u64
     Ok(())
 }
 
-fn write_json_error(stream: &mut TcpStream, status: u16, message: &str) -> Result<()> {
+fn write_json_error(stream: &mut impl Write, status: u16, message: &str) -> Result<()> {
     let body = json!({ "error": message }).to_string();
     write_response(
         stream,
@@ -826,7 +864,7 @@ fn write_json_error(stream: &mut TcpStream, status: u16, message: &str) -> Resul
 }
 
 fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: u16,
     content_type: &str,
     body: &[u8],
@@ -834,7 +872,9 @@ fn write_response(
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let header = format!(
@@ -892,4 +932,43 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::serve_ui_asset;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn serves_built_ui_at_both_index_paths() {
+        let dist = TempDir::new().unwrap();
+        let html = "<div id=\"root\"></div>";
+        fs::write(dist.path().join("index.html"), html).unwrap();
+
+        for path in ["/", "/index.html"] {
+            let mut response = Vec::new();
+            serve_ui_asset(&mut response, Some(dist.path()), path).unwrap();
+            let response = String::from_utf8(response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert!(response.contains("Content-Type: text/html"));
+            assert!(response.ends_with(html));
+        }
+    }
+
+    #[test]
+    fn missing_ui_returns_build_instructions_only_for_index_paths() {
+        for path in ["/", "/index.html"] {
+            let mut response = Vec::new();
+            serve_ui_asset(&mut response, None, path).unwrap();
+            let response = String::from_utf8(response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+            assert!(response.contains("npm --prefix ui run build"));
+            assert!(response.contains("DMA_UI_DIR"));
+        }
+
+        let mut response = Vec::new();
+        serve_ui_asset(&mut response, None, "/assets/missing.js").unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+    }
 }

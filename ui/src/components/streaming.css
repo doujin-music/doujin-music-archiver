@@ -1,0 +1,67 @@
+.streaming {
+  font-size: 12px;
+}
+
+.stream-trigger,
+.stream-match strong,
+.stream-search {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.stream-trigger {
+  padding: 4px 8px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: transparent;
+}
+
+.tree-track .stream-trigger {
+  background: none;
+  padding: 2px 0;
+}
+
+.streaming .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.stream-results,
+.stream-status,
+.stream-match {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stream-results {
+  margin: 7px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.stream-status button {
+  justify-self: start;
+}
+
+.stream-match {
+  gap: 2px;
+  text-decoration: none;
+}
+
+.stream-match span {
+  color: var(--text);
+}
+
+.stream-match:hover strong {
+  text-decoration: underline;
+}
+
+.stream-search {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}

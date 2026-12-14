@@ -1,8 +1,18 @@
 import { useMemo, useState } from "react";
 import { formatCueSec } from "../api";
-import type { ArchivePlan, ViewMode } from "../types";
+import { createArchiveMatcher, indexArchiveAlbum } from "../search";
+import type { AlbumPlan, ArchivePlan, PlannedTrack } from "../types";
+import {
+  AlbumCard,
+  type CreditFilterProps,
+  CreditInputs,
+  EmptyState,
+  PageHeading,
+  type ViewOptions,
+} from "./LibraryControls";
 
-interface Props {
+interface Props extends ViewOptions, CreditFilterProps {
+  archivedCount: number;
   plan: ArchivePlan | null;
   trackExists: Record<string, boolean>;
   coverExists: Record<string, boolean>;
@@ -12,25 +22,33 @@ interface Props {
   onGoSettings: () => void;
 }
 
-type StatusFilter = "all" | "pending" | "archived" | "lineage" | "mojibake";
-
+/** Lists matching tracks, grouped by album in cover view. */
 export function ArchiveTracksView({
   plan,
+  archivedCount,
+  viewMode,
+  onViewModeChange,
   trackExists,
   coverExists,
   keyword,
+  credits,
+  onCreditsChange,
   selectedKey,
   onSelectTrack,
   onGoSettings,
 }: Props) {
   const [albumFilter, setAlbumFilter] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [viewMode, setViewMode] = useState<ViewMode>("table");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const indexedAlbums = useMemo(
+    () => plan?.albums.map(indexArchiveAlbum) ?? [],
+    [plan],
+  );
 
   const rows = useMemo(() => {
-    if (!plan) return [];
-    const q = keyword.trim().toLowerCase();
+    const matches = createArchiveMatcher(keyword, credits);
     const list: Array<{
+      album: AlbumPlan;
+      track: PlannedTrack;
       aIdx: number;
       tIdx: number;
       key: string;
@@ -45,7 +63,7 @@ export function ArchiveTracksView({
       splitText: string;
     }> = [];
 
-    plan.albums.forEach((alb, aIdx) => {
+    indexedAlbums.forEach(({ album: alb, tracks }, aIdx) => {
       if (albumFilter !== "all" && String(aIdx) !== albumFilter) return;
       const cueRepaired = Boolean(
         alb.cue_detected_encoding &&
@@ -53,7 +71,9 @@ export function ArchiveTracksView({
       );
       const folderRepaired = Boolean(alb.folder_hint?.mojibake_repaired);
 
-      alb.tracks.forEach((trk, tIdx) => {
+      tracks.forEach((entry, tIdx) => {
+        if (!matches(entry)) return;
+        const trk = entry.track;
         const key = `${aIdx}:${tIdx}`;
         const archived = trackExists[key] === true;
         const tags = trk.tags;
@@ -69,22 +89,6 @@ export function ArchiveTracksView({
         const origText = tags.original_title
           ? `${tags.original_title}${tags.original_artist ? ` · ${tags.original_artist}` : ""}${tags.original_work ? ` (${tags.original_work})` : ""}`
           : "";
-
-        if (q) {
-          const hay = [
-            tags.title,
-            origText,
-            tags.circle,
-            tags.album_artist,
-            tags.album,
-            tags.catalog_number,
-            alb.folder_hint.raw_folder_name,
-          ]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          if (!hay.includes(q)) return;
-        }
 
         const origTip = [
           tags.original_title ? `原曲: ${tags.original_title}` : "",
@@ -124,6 +128,8 @@ export function ArchiveTracksView({
             : `单曲 · ${trk.output_format.toUpperCase()}`;
 
         list.push({
+          album: alb,
+          track: trk,
           aIdx,
           tIdx,
           key,
@@ -141,45 +147,57 @@ export function ArchiveTracksView({
     });
 
     return list;
-  }, [plan, trackExists, keyword, albumFilter, statusFilter]);
+  }, [indexedAlbums, trackExists, keyword, credits, albumFilter, statusFilter]);
+
+  // Rows are in plan order, so the first match opens each album.
+  const albums = rows.filter(
+    (row, index) => row.aIdx !== rows[index - 1]?.aIdx,
+  );
+  const heading = (
+    <PageHeading
+      title="抓轨归档"
+      view={{ viewMode, onViewModeChange }}
+      count={
+        albums.length.toLocaleString() +
+        " 张专辑 · " +
+        rows.length.toLocaleString() +
+        " 轨"
+      }
+    />
+  );
 
   if (!plan || plan.albums.length === 0) {
     return (
-      <div className="panel-box pane-fade" style={{ padding: "18px 16px" }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-          }}
+      <>
+        {heading}
+        <EmptyState
+          title="暂无归档计划"
+          hint="在设置中选择抓轨源目录和归档目录，扫描后即可查看曲目。"
         >
-          <span className="muted">
-            暂无待整理抓轨计划（请前往「设置与断点」配置源抓轨目录并扫描生成计划）
-          </span>
-          <button type="button" className="btn primary" onClick={onGoSettings}>
-            前往设置与目录扫描
+          <button type="button" className="primary" onClick={onGoSettings}>
+            打开设置
           </button>
-        </div>
-      </div>
+        </EmptyState>
+      </>
     );
   }
 
   const s = plan.summary;
-
   return (
-    <div className="pane-fade">
+    <>
+      {heading}
       <div className="filter-strip">
         <select
-          className="ctrl-select"
+          aria-label="抓轨专辑"
           value={albumFilter}
           onChange={(e) => setAlbumFilter(e.target.value)}
-          style={{ maxWidth: 240 }}
+          className="album-filter"
         >
           <option value="all">全部抓轨专辑 ({plan.albums.length})</option>
           {plan.albums.map((alb, idx) => {
             const cat = alb.tracks[0]?.tags.catalog_number;
-            const name = alb.tracks[0]?.tags.album || alb.folder_hint.album_title;
+            const name =
+              alb.tracks[0]?.tags.album || alb.folder_hint.album_title;
             return (
               <option key={alb.album_key} value={String(idx)}>
                 {cat ? `[${cat}] ` : ""}
@@ -190,18 +208,30 @@ export function ArchiveTracksView({
         </select>
 
         <select
-          className="ctrl-select"
+          aria-label="曲目状态"
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+          onChange={(e) => setStatusFilter(e.target.value)}
         >
           <option value="all">全部曲目 ({s.total_tracks})</option>
           <option value="pending">待执行</option>
           <option value="archived">已归档</option>
-          <option value="lineage">含原曲溯源 ({s.original_lineage_tracks})</option>
-          <option value="mojibake">编码修复 ({s.mojibake_repaired_items})</option>
+          <option value="lineage">
+            含原曲溯源 ({s.original_lineage_tracks})
+          </option>
+          <option value="mojibake">
+            编码修复 ({s.mojibake_repaired_items})
+          </option>
         </select>
 
+        <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
+
         <div className="kpis">
+          <span className="kpi">
+            已归档{" "}
+            <b>
+              {archivedCount}/{s.total_tracks}
+            </b>
+          </span>
           <span className="kpi ok">
             命中曲库{" "}
             <b>
@@ -209,7 +239,7 @@ export function ArchiveTracksView({
             </b>
           </span>
           <span className="kpi">
-            CUE切分 <b>{s.cue_split_tracks}</b>
+            CUE 切分 <b>{s.cue_split_tracks}</b>
           </span>
           <span className="kpi">
             原曲溯源 <b>{s.original_lineage_tracks}</b>
@@ -218,172 +248,120 @@ export function ArchiveTracksView({
             乱码修复 <b>{s.mojibake_repaired_items}</b>
           </span>
         </div>
-
-        <div className="filter-right">
-          <span className="muted">共 {rows.length} 轨</span>
-          <button
-            type="button"
-            className={`btn ${viewMode === "table" ? "active" : ""}`}
-            onClick={() => setViewMode("table")}
-          >
-            紧凑表格
-          </button>
-          <button
-            type="button"
-            className={`btn ${viewMode === "grid" ? "active" : ""}`}
-            onClick={() => setViewMode("grid")}
-          >
-            封面网格
-          </button>
-        </div>
       </div>
 
-      {viewMode === "table" ? (
+      {rows.length === 0 ? (
+        <EmptyState
+          title="暂无匹配曲目"
+          hint="试试其他关键词或调整筛选条件。"
+        />
+      ) : viewMode === "table" ? (
         <div className="table-wrap">
           <table className="compact-table archive-table">
             <thead>
               <tr>
-                <th style={{ width: 46 }}>轨号</th>
+                <th style={{ width: 60 }}>轨号</th>
                 <th>曲目名称</th>
                 <th style={{ width: "26%" }}>原曲溯源</th>
-                <th style={{ width: "17%" }}>社团</th>
+                <th style={{ width: "17%" }}>社团 / 专辑艺术家</th>
                 <th style={{ width: "18%" }}>专辑 / 盘号</th>
-                <th style={{ width: 122 }}>切分模式</th>
-                <th style={{ width: 66 }}>状态</th>
+                <th style={{ width: 140 }}>切分模式</th>
+                <th style={{ width: 76 }}>状态</th>
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="muted"
-                    style={{ textAlign: "center", padding: "22px 0" }}
-                  >
-                    当前筛选条件下无匹配曲目
-                  </td>
-                </tr>
-              ) : (
-                rows.map((r) => {
-                  const alb = plan.albums[r.aIdx];
-                  const trk = alb.tracks[r.tIdx];
-                  const tags = trk.tags;
-                  const isSelected = selectedKey === r.key;
+              {rows.map((r) => {
+                const { album: alb, track: trk } = r;
+                const tags = trk.tags;
+                const isSelected = selectedKey === r.key;
 
-                  return (
-                    <tr
-                      key={r.key}
-                      className={isSelected ? "selected" : undefined}
-                      onClick={() => onSelectTrack(r.aIdx, r.tIdx)}
+                return (
+                  <tr
+                    key={r.key}
+                    className={isSelected ? "selected" : undefined}
+                    onClick={() => onSelectTrack(r.aIdx, r.tIdx)}
+                  >
+                    <td className="mono muted">
+                      {trk.disc_number}-
+                      {String(trk.track_number).padStart(2, "0")}
+                    </td>
+                    <td
+                      title={`${tags.title}${tags.artist ? ` — ${tags.artist}` : ""}`}
                     >
-                      <td className="mono muted">
-                        {trk.disc_number}-
-                        {String(trk.track_number).padStart(2, "0")}
-                      </td>
-                      <td
-                        title={`${tags.title}${tags.artist ? ` — ${tags.artist}` : ""}`}
-                      >
-                        <span className="item-title">{tags.title}</span>
-                        {(r.cueRepaired || r.folderRepaired) && (
-                          <span
-                            className="tag tag-warn tag-gap"
-                            title={`原目录: ${alb.folder_hint.raw_folder_name} | CUE编码: ${alb.cue_detected_encoding || "UTF-8"}`}
-                          >
-                            {alb.cue_detected_encoding &&
-                            alb.cue_detected_encoding.toUpperCase() !== "UTF-8"
-                              ? alb.cue_detected_encoding
-                              : "乱码修复"}
-                          </span>
-                        )}
-                      </td>
-                      <td
-                        title={r.origTip}
-                        className={r.origText ? undefined : "muted"}
-                      >
-                        {r.origText || "—"}
-                      </td>
-                      <td title={r.circleTip}>
-                        {tags.circle || tags.album_artist || "—"}
-                      </td>
-                      <td title={r.albumTip}>{r.albumDisplay}</td>
-                      <td className="mono muted" title={trk.source_file}>
-                        {r.splitText}
-                      </td>
-                      <td>
+                      <button type="button" className="item-title">
+                        {tags.title}
+                      </button>
+                      {(r.cueRepaired || r.folderRepaired) && (
                         <span
-                          className={`tag ${r.archived ? "tag-ok" : "tag-muted"}`}
+                          className="tag tag-warn tag-gap"
+                          title={`原目录: ${alb.folder_hint.raw_folder_name} | CUE编码: ${alb.cue_detected_encoding || "UTF-8"}`}
                         >
-                          {r.archived ? "已归档" : "待执行"}
+                          {alb.cue_detected_encoding &&
+                          alb.cue_detected_encoding.toUpperCase() !== "UTF-8"
+                            ? alb.cue_detected_encoding
+                            : "乱码修复"}
                         </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
+                      )}
+                    </td>
+                    <td
+                      title={r.origTip}
+                      className={r.origText ? undefined : "muted"}
+                    >
+                      {r.origText || "—"}
+                    </td>
+                    <td title={r.circleTip}>
+                      {tags.circle || tags.album_artist || "—"}
+                    </td>
+                    <td title={r.albumTip}>{r.albumDisplay}</td>
+                    <td className="mono muted" title={trk.source_file}>
+                      {r.splitText}
+                    </td>
+                    <td>
+                      <span
+                        className={`tag ${r.archived ? "tag-ok" : "tag-muted"}`}
+                      >
+                        {r.archived ? "已归档" : "待执行"}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       ) : (
         <div className="card-grid">
-          {plan.albums.map((alb, aIdx) => {
-            const first = alb.tracks[0];
-            const title = first?.tags.album || alb.folder_hint.album_title;
-            const cat = first?.tags.catalog_number || alb.folder_hint.catalog_number;
-            const circle = first?.tags.circle || alb.folder_hint.circle || "—";
-            const hasLocalCov = coverExists[String(aIdx)] === true;
-            const remoteCov = alb.matched_metadata?.cover_url;
-            const allDone =
-              alb.tracks.length > 0 &&
-              alb.tracks.every((_, tIdx) => trackExists[`${aIdx}:${tIdx}`]);
-            const isSelected = selectedKey?.startsWith(`${aIdx}:`) ?? false;
+          {albums.map(({ aIdx, tIdx, album, track }) => {
+            const tags = track.tags;
+            const isArchived = album.tracks.every(
+              (_, index) => trackExists[aIdx + ":" + index],
+            );
+            const cover = coverExists[aIdx]
+              ? "/api/cover?album=" + aIdx
+              : album.matched_metadata?.cover_url;
 
             return (
-              <div
-                key={alb.album_key}
-                className={`work-card ${isSelected ? "selected" : ""}`}
-                onClick={() => onSelectTrack(aIdx, 0)}
-                title={`${title} | 源目录: ${alb.source_dir}`}
-              >
-                {hasLocalCov ? (
-                  <img
-                    className="work-card-cover"
-                    src={`/api/cover?album=${aIdx}`}
-                    loading="lazy"
-                    alt={title}
-                  />
-                ) : remoteCov ? (
-                  <img
-                    className="work-card-cover"
-                    src={remoteCov}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    alt={title}
-                  />
-                ) : (
-                  <div className="work-card-cover">无封面</div>
-                )}
-                <div className="work-card-body">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 4,
-                    }}
-                  >
-                    <span className="mono muted">{cat || "无盘号"}</span>
-                    <span className={`tag ${allDone ? "tag-ok" : "tag-muted"}`}>
-                      {allDone ? "已归档" : `${alb.tracks.length}轨`}
-                    </span>
-                  </div>
-                  <div className="work-card-title">{title}</div>
-                  <div className="work-card-sub">{circle}</div>
-                </div>
-              </div>
+              <AlbumCard
+                key={album.album_key}
+                title={tags.album || album.folder_hint.album_title}
+                number={tags.catalog_number || album.folder_hint.catalog_number}
+                creator={
+                  tags.circle || album.folder_hint.circle || tags.album_artist
+                }
+                cover={cover}
+                badge={
+                  <span className={isArchived ? "tag tag-ok" : "tag tag-muted"}>
+                    {isArchived ? "已归档" : "待执行"}
+                  </span>
+                }
+                tags={[album.tracks.length + " 轨", tags.event, tags.date]}
+                selected={selectedKey?.startsWith(aIdx + ":") ?? false}
+                onOpen={() => onSelectTrack(aIdx, tIdx)}
+              />
             );
           })}
         </div>
       )}
-    </div>
+    </>
   );
 }

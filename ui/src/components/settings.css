@@ -1,0 +1,121 @@
+.settings-page {
+  max-width: 900px;
+  margin: 16px auto;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+
+.settings-panel {
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background-color: var(--panel);
+}
+
+.settings-panel h2 {
+  margin: 16px 18px 14px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.settings-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 0 18px 14px;
+}
+
+.settings-fields > button {
+  justify-self: start;
+}
+
+.settings-field {
+  display: grid;
+  gap: 5px;
+}
+
+.settings-field input {
+  min-width: 0;
+}
+
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 26px;
+  gap: 8px;
+}
+
+.settings-row select {
+  width: 88px;
+}
+
+.settings-panel :is(details, footer) {
+  border-top: 1px solid var(--border);
+}
+
+.settings-panel summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 18px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.settings-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-panel summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border: solid var(--muted);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+
+.settings-panel details[open] summary::after {
+  transform: rotate(135deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-panel summary::after {
+    transition: transform 240ms var(--motion-ease);
+  }
+}
+
+.settings-panel summary:hover {
+  background: var(--panel-alt);
+}
+
+.settings-panel summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.settings-panel footer {
+  padding: 12px 18px;
+  text-align: right;
+}
+
+.settings-checkpoints {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.settings-checkpoints .compact-table tbody tr {
+  cursor: default;
+}
+
+.settings-checkpoints .compact-table td[colspan] {
+  padding: 24px;
+  text-align: center;
+}

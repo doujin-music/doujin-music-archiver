@@ -6,6 +6,7 @@ import {
   fetchUiState,
   rebuildPlan,
   saveCircleAlias,
+  searchDataChanged,
   triggerIncrementalSync,
   updateServerConfig,
 } from "./api";
@@ -13,17 +14,23 @@ import { AliasesView } from "./components/AliasesView";
 import { ArchiveTracksView } from "./components/ArchiveTracksView";
 import { CatalogView } from "./components/CatalogView";
 import { CheckpointsView } from "./components/CheckpointsView";
+import { Icon } from "./components/Icon";
+import type { ViewOptions } from "./components/LibraryControls";
+import { Sidebar, ThemeToggle, useDisplayFlag } from "./components/Navigation";
 import { RightDrawer } from "./components/RightDrawer";
 import type {
   ActiveTab,
   CatalogAlbumRow,
   CircleAliasEntry,
+  CreditFilters,
   DrawerSelection,
-  OutputAudioFormat,
   PagedResponse,
-  ProviderKind,
   UiStatePayload,
 } from "./types";
+
+const EMPTY_CREDITS: CreditFilters = { circle: "", artist: "" };
+const SEARCH_DELAY_MS = 180;
+const STATE_REFRESH_MS = 5000;
 
 const EMPTY_CATALOG: PagedResponse<CatalogAlbumRow> = {
   total: 0,
@@ -39,13 +46,33 @@ const EMPTY_ALIASES: PagedResponse<CircleAliasEntry> = {
   items: [],
 };
 
+const SEARCH_HINTS: Record<ActiveTab, string> = {
+  archive: "搜索专辑、曲目、原曲、社团、盘号…",
+  catalog: "搜索专辑、曲目、歌手等，用空格组合关键词",
+  aliases: "搜索社团标准名、别名…",
+  settings: "搜索断点、任务或目录…",
+};
+
+/** Archive console with persistent navigation and detail views. */
 export function App() {
+  const [sidebarHidden, setSidebarHidden] = useDisplayFlag("sidebar-hidden");
+  const [tableView, setTableView] = useDisplayFlag("table-view");
+  const mainRef = useRef<HTMLElement>(null);
   const [state, setState] = useState<UiStatePayload | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("archive");
   const [keyword, setKeyword] = useState("");
   const [debouncedKw, setDebouncedKw] = useState("");
+  const [isComposing, setIsComposing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const stateRequest = useRef<AbortController | null>(null);
+  const previousState = useRef<UiStatePayload | null>(null);
+  const refreshPage = useRef<(() => void) | null>(null);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
 
+  const [archiveCredits, setArchiveCredits] = useState(EMPTY_CREDITS);
+  const [catalogCredits, setCatalogCredits] = useState(EMPTY_CREDITS);
+  const [appliedCredits, setAppliedCredits] = useState(EMPTY_CREDITS);
   const [catProvider, setCatProvider] = useState("");
   const [catOffset, setCatOffset] = useState(0);
   const [catPage, setCatPage] =
@@ -66,20 +93,48 @@ export function App() {
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebouncedKw(keyword);
-      setCatOffset(0);
-      setAliasOffset(0);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [keyword]);
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [
+    activeTab,
+    catOffset,
+    aliasOffset,
+    debouncedKw,
+    appliedCredits,
+    archiveCredits,
+    catProvider,
+    aliasProvider,
+  ]);
 
-  // Global keyboard shortcuts: `/` or `Ctrl+K` focuses search, `Esc` closes drawer
+  const search = useCallback((value: string, credits: CreditFilters) => {
+    setDebouncedKw(value);
+    setAppliedCredits(credits);
+    setCatOffset(0);
+    setAliasOffset(0);
+  }, []);
+
+  useEffect(() => {
+    if (isComposing) return;
+    if (keyword === debouncedKw && catalogCredits === appliedCredits) return;
+    const timer = window.setTimeout(
+      () => search(keyword, catalogCredits),
+      SEARCH_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [
+    keyword,
+    debouncedKw,
+    catalogCredits,
+    appliedCredits,
+    isComposing,
+    search,
+  ]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      if (e.isComposing) return;
+      const target = e.target;
       const inInput =
-        target &&
+        target instanceof HTMLElement &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT");
@@ -96,7 +151,7 @@ export function App() {
       }
       if (e.key === "Escape") {
         if (inInput) {
-          (target as HTMLElement).blur();
+          target.blur();
         } else if (drawer) {
           setDrawer(null);
         }
@@ -104,7 +159,11 @@ export function App() {
       }
       if (!inInput && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         const delta = e.key === "ArrowDown" ? 1 : -1;
-        if (activeTab === "archive" && drawer?.kind === "track" && state?.plan) {
+        if (
+          activeTab === "archive" &&
+          drawer?.kind === "track" &&
+          state?.plan
+        ) {
           e.preventDefault();
           const flat: Array<[number, number]> = [];
           state.plan.albums.forEach((alb, aIdx) => {
@@ -139,74 +198,128 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [drawer, activeTab, state?.plan, catPage.items]);
 
-  const refreshState = useCallback(async (msg?: string) => {
-    try {
-      const next = await fetchUiState();
-      setState(next);
-      if (msg) setBanner({ text: msg });
-    } catch (err) {
-      setBanner({
-        text: `读取状态失败: ${err instanceof Error ? err.message : String(err)}`,
-        isError: true,
-      });
-    }
-  }, []);
-
-  const refreshCatalog = useCallback(async () => {
-    try {
-      const res = await fetchCatalogPage({
-        provider: catProvider,
-        q: debouncedKw,
-        limit: 50,
-        offset: catOffset,
-      });
-      setCatPage(res);
-    } catch {
-      // Preserve current rows smoothly on transient error
-    }
-  }, [catProvider, debouncedKw, catOffset]);
-
-  const refreshAliases = useCallback(async () => {
-    try {
-      const res = await fetchAliasesPage({
-        provider: aliasProvider,
-        q: debouncedKw,
-        limit: 50,
-        offset: aliasOffset,
-      });
-      setAliasPage(res);
-    } catch {
-      if (state?.circle_aliases) {
-        setAliasPage({
-          total: state.circle_aliases.length,
-          limit: 50,
-          offset: 0,
-          items: state.circle_aliases,
+  const refreshState = useCallback(
+    async (msg?: string, { aliasesChanged = false } = {}) => {
+      stateRequest.current?.abort();
+      const request = new AbortController();
+      stateRequest.current = request;
+      try {
+        const next = await fetchUiState(request.signal);
+        if (request.signal.aborted) return;
+        const previous = previousState.current;
+        previousState.current = next;
+        setState(next);
+        if (aliasesChanged || (previous && searchDataChanged(previous, next))) {
+          refreshPage.current?.();
+        }
+        if (msg) setBanner({ text: msg });
+      } catch (err) {
+        if (request.signal.aborted) return;
+        setBanner({
+          text: `读取状态失败: ${err instanceof Error ? err.message : String(err)}`,
+          isError: true,
         });
+      } finally {
+        if (stateRequest.current === request) stateRequest.current = null;
       }
-    }
-  }, [aliasProvider, debouncedKw, aliasOffset, state?.circle_aliases]);
+    },
+    [],
+  );
 
   useEffect(() => {
     void refreshState();
+    return () => stateRequest.current?.abort();
   }, [refreshState]);
-
-  useEffect(() => {
-    if (activeTab === "catalog") {
-      void refreshCatalog();
-    } else if (activeTab === "aliases") {
-      void refreshAliases();
-    }
-  }, [activeTab, refreshCatalog, refreshAliases]);
 
   useEffect(() => {
     if (!autoRefresh || busyAction) return;
     const id = window.setInterval(() => {
-      void refreshState();
-      if (activeTab === "catalog") void refreshCatalog();
-    }, 5000);
+      if (!stateRequest.current) void refreshState();
+    }, STATE_REFRESH_MS);
     return () => window.clearInterval(id);
-  }, [autoRefresh, busyAction, activeTab, refreshState, refreshCatalog]);
+  }, [autoRefresh, busyAction, refreshState]);
+
+  useEffect(() => {
+    if (activeTab !== "catalog" && activeTab !== "aliases") return;
+    const request = new AbortController();
+    const { signal } = request;
+    let running = false;
+    let needsRefresh = false;
+
+    async function fetchPage(): Promise<void> {
+      if (activeTab === "catalog") {
+        const page = await fetchCatalogPage(
+          {
+            ...appliedCredits,
+            provider: catProvider,
+            q: debouncedKw,
+            limit: EMPTY_CATALOG.limit,
+            offset: catOffset,
+          },
+          signal,
+        );
+        if (!signal.aborted) setCatPage(page);
+        return;
+      }
+      const page = await fetchAliasesPage(
+        {
+          provider: aliasProvider,
+          q: debouncedKw,
+          limit: EMPTY_ALIASES.limit,
+          offset: aliasOffset,
+        },
+        signal,
+      );
+      if (!signal.aborted) setAliasPage(page);
+    }
+
+    async function loadPage(): Promise<void> {
+      // Finish the current request before applying any sync updates.
+      if (running) {
+        needsRefresh = true;
+        return;
+      }
+      running = true;
+      do {
+        needsRefresh = false;
+        try {
+          await fetchPage();
+          if (!signal.aborted) setPageError("");
+        } catch (err) {
+          if (signal.aborted) return;
+          const label = activeTab === "catalog" ? "曲库" : "社团别名";
+          setPageError(
+            `读取${label}失败，${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        if (!signal.aborted) setPageLoading(false);
+      } while (needsRefresh && !signal.aborted);
+      running = false;
+    }
+
+    if (activeTab === "catalog") {
+      setDrawer((current) => (current?.kind === "catalog" ? null : current));
+      setCatPage(EMPTY_CATALOG);
+    } else {
+      setAliasPage(EMPTY_ALIASES);
+    }
+    refreshPage.current = () => void loadPage();
+    setPageError("");
+    setPageLoading(true);
+    void loadPage();
+    return () => {
+      refreshPage.current = null;
+      request.abort();
+    };
+  }, [
+    activeTab,
+    catProvider,
+    aliasProvider,
+    catOffset,
+    aliasOffset,
+    debouncedKw,
+    appliedCredits,
+  ]);
 
   async function handleRebuildPlan() {
     setBusyAction("plan");
@@ -263,19 +376,6 @@ export function App() {
     }
   }
 
-  const cs = state?.catalog_summary ?? {
-    total_albums: 0,
-    total_tracks: 0,
-    total_original_songs: 0,
-    total_circle_aliases: 0,
-    circle_non_empty_pct: 0,
-    catalog_no_non_empty_pct: 0,
-    release_date_non_empty_pct: 0,
-    cover_non_empty_pct: 0,
-    avg_tracks_per_album: 0,
-    tracks_with_lineage: 0,
-    lineage_pct: 0,
-  };
   const totalPlannedTracks = state?.plan?.summary.total_tracks ?? 0;
   const archivedTracks = state?.archived_track_count ?? 0;
 
@@ -286,231 +386,315 @@ export function App() {
       ? `${drawer.album.provider}:${drawer.album.album_id}`
       : null;
 
+  const sidebarLabel = sidebarHidden ? "展开侧边栏" : "收起侧边栏";
+  const loadError = pageError ? (
+    <div className="task-bar" role="alert">
+      <span>{pageError}</span>
+      <button
+        type="button"
+        onClick={() => {
+          setPageError("");
+          setPageLoading(true);
+          refreshPage.current?.();
+        }}
+      >
+        重试
+      </button>
+    </div>
+  ) : null;
+  const viewOptions: ViewOptions = {
+    viewMode: tableView ? "table" : "grid",
+    onViewModeChange: (mode) => setTableView(mode === "table"),
+  };
+
+  function selectTrack(albumIdx: number, trackIdx: number) {
+    setDrawer({ kind: "track", albumIdx, trackIdx });
+  }
+
   function switchTab(next: ActiveTab) {
     setActiveTab(next);
-    if (
-      (next === "aliases" || next === "settings") &&
-      drawer !== null
-    ) {
-      setDrawer(null);
-    }
+    setIsComposing(false);
+    setDrawer(null);
+  }
+
+  function submitSearch(): void {
+    const firstPage =
+      activeTab === "catalog" ? catOffset === 0 : aliasOffset === 0;
+    const unchanged =
+      keyword === debouncedKw && catalogCredits === appliedCredits;
+    if (firstPage && unchanged && !pageLoading) refreshPage.current?.();
+    search(keyword, catalogCredits);
+    setDrawer(null);
+  }
+
+  function showCredit(credits: CreditFilters): void {
+    switchTab("catalog");
+    setCatProvider("");
+    setCatalogCredits(credits);
+    setKeyword("");
+    search("", credits);
   }
 
   return (
-    <div className="layout">
-      <header className="topbar">
-        <div className="brand">
-          doujin-music-archiver<span>同人音軌</span>
-        </div>
-
-        <nav className="nav-tabs">
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === "archive" ? "active" : ""}`}
-            onClick={() => switchTab("archive")}
-          >
-            抓轨归档 ({archivedTracks}/{totalPlannedTracks})
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === "catalog" ? "active" : ""}`}
-            onClick={() => switchTab("catalog")}
-          >
-            全量曲库 ({cs.total_albums.toLocaleString()})
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === "aliases" ? "active" : ""}`}
-            onClick={() => switchTab("aliases")}
-          >
-            社团别名 ({cs.total_circle_aliases.toLocaleString()})
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === "settings" ? "active" : ""}`}
-            onClick={() => switchTab("settings")}
-          >
-            设置与断点
-          </button>
-        </nav>
-
-        <div className="search-box">
-          <input
-            ref={searchRef}
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            placeholder="检索专辑 / 曲目 / 原曲 / 社团 / 盘号..."
-          />
-          {keyword ? (
+    <div
+      className="layout"
+      onClick={(event) => {
+        const target = event.target;
+        if (
+          drawer &&
+          target instanceof Element &&
+          !target.closest(
+            ".drawer, .search-box, button, input, select, a, label, summary, tr",
+          )
+        ) {
+          setDrawer(null);
+        }
+      }}
+    >
+      <Sidebar
+        activeTab={activeTab}
+        hidden={sidebarHidden}
+        onNavigate={switchTab}
+      />
+      <div className="workspace">
+        <main
+          ref={mainRef}
+          className="main-pane"
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
+        >
+          <header className="topbar">
             <button
               type="button"
-              className="search-clear"
-              onClick={() => setKeyword("")}
-              title="清空检索"
+              className="icon-button"
+              aria-label={sidebarLabel}
+              title={sidebarLabel}
+              aria-controls="library-sidebar"
+              aria-expanded={!sidebarHidden}
+              onClick={() => setSidebarHidden(!sidebarHidden)}
             >
-              ✕
+              <Icon name="menu" />
             </button>
-          ) : (
-            <span className="search-kbd">/</span>
+            <form
+              className="search-box"
+              role="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!isComposing) submitSearch();
+              }}
+            >
+              <Icon name="search" />
+              <input
+                ref={searchRef}
+                value={keyword}
+                onChange={(event) => setKeyword(event.target.value)}
+                placeholder={SEARCH_HINTS[activeTab]}
+                aria-label="搜索"
+                autoComplete="off"
+                aria-keyshortcuts="/ Control+k Meta+k"
+              />
+              {keyword && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  title="清除搜索"
+                  aria-label="清除搜索"
+                  onClick={() => {
+                    setKeyword("");
+                    search("", catalogCredits);
+                    searchRef.current?.focus();
+                  }}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
+              <button type="submit" className="search-submit">
+                搜索
+              </button>
+            </form>
+            <div className="topbar-actions">
+              <button
+                type="button"
+                className="tool"
+                aria-label="增量同步"
+                title="增量同步"
+                disabled={busyAction !== null || state?.sync_running}
+                onClick={handleIncrementalSync}
+              >
+                <Icon name="sync" />
+                <span>{state?.sync_running ? "同步中…" : "增量同步"}</span>
+              </button>
+              <button
+                type="button"
+                className="tool"
+                aria-label="刷新计划"
+                title="刷新计划"
+                disabled={busyAction !== null}
+                onClick={handleRebuildPlan}
+              >
+                <Icon name="refresh" />
+                <span>{busyAction === "plan" ? "扫描中…" : "刷新计划"}</span>
+              </button>
+              <button
+                type="button"
+                className="primary tool"
+                aria-label="执行归档"
+                title="执行归档"
+                disabled={busyAction !== null || totalPlannedTracks === 0}
+                onClick={handleApply}
+              >
+                <Icon name="archive" />
+                <span>{busyAction === "apply" ? "执行中…" : "执行归档"}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-pressed={autoRefresh}
+                title="自动刷新（每 5 秒）"
+                aria-label="自动刷新"
+                onClick={() => setAutoRefresh(!autoRefresh)}
+              >
+                <Icon name="timer" />
+              </button>
+              <ThemeToggle />
+            </div>
+          </header>
+          {banner && (
+            <div
+              className="task-bar"
+              role={banner.isError ? "alert" : "status"}
+            >
+              <span>{banner.text}</span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭提示"
+                onClick={() => setBanner(null)}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
           )}
-        </div>
-
-        <div className="topbar-right">
-          <label
-            className="muted auto-refresh-toggle"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              cursor: "pointer",
+          <div
+            className="page-content"
+            key={activeTab}
+            onKeyDown={(event) => {
+              if (
+                activeTab !== "catalog" ||
+                event.key !== "Enter" ||
+                isComposing ||
+                event.nativeEvent.isComposing
+              ) {
+                return;
+              }
+              const target = event.target;
+              if (
+                target instanceof HTMLInputElement &&
+                target.closest(".credit-inputs")
+              ) {
+                event.preventDefault();
+                submitSearch();
+              }
             }}
           >
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-            />
-            自动刷新
-          </label>
+            {activeTab === "archive" && (
+              <ArchiveTracksView
+                {...viewOptions}
+                credits={archiveCredits}
+                onCreditsChange={setArchiveCredits}
+                archivedCount={archivedTracks}
+                plan={state?.plan ?? null}
+                trackExists={state?.track_exists ?? {}}
+                coverExists={state?.cover_exists ?? {}}
+                keyword={debouncedKw}
+                selectedKey={selectedTrackKey}
+                onSelectTrack={selectTrack}
+                onGoSettings={() => switchTab("settings")}
+              />
+            )}
 
-          <button
-            type="button"
-            className="btn"
-            disabled={busyAction !== null || state?.sync_running === true}
-            onClick={handleIncrementalSync}
-          >
-            {state?.sync_running ? "同步中..." : "增量同步"}
-          </button>
+            {activeTab === "catalog" && (
+              <CatalogView
+                {...viewOptions}
+                credits={catalogCredits}
+                onCreditsChange={setCatalogCredits}
+                keyword={debouncedKw}
+                summary={state?.catalog_summary}
+                syncCursors={state?.sync_cursors ?? []}
+                page={catPage}
+                loading={pageLoading}
+                loadError={loadError}
+                provider={catProvider}
+                selectedAlbumKey={selectedCatalogKey}
+                onProviderChange={(p) => {
+                  setCatProvider(p);
+                  setCatOffset(0);
+                }}
+                onPageChange={setCatOffset}
+                onSelectAlbum={(album) => setDrawer({ kind: "catalog", album })}
+              />
+            )}
 
-          <button
-            type="button"
-            className="btn"
-            disabled={busyAction !== null}
-            onClick={handleRebuildPlan}
-          >
-            {busyAction === "plan" ? "扫描中..." : "刷新计划"}
-          </button>
-
-          <button
-            type="button"
-            className="btn primary"
-            disabled={busyAction !== null || totalPlannedTracks === 0}
-            onClick={handleApply}
-          >
-            {busyAction === "apply" ? "执行中..." : "执行归档"}
-          </button>
-        </div>
-      </header>
-
-      {banner && (
-        <div className={`task-bar ${banner.isError ? "error" : ""}`}>
-          <span>{banner.text}</span>
-          <button
-            type="button"
-            className="btn-xs"
-            onClick={() => setBanner(null)}
-          >
-            关闭
-          </button>
-        </div>
-      )}
-
-      <div className="workspace">
-        <main className="main-pane">
-          {activeTab === "archive" && (
-            <ArchiveTracksView
-              plan={state?.plan ?? null}
-              trackExists={state?.track_exists ?? {}}
-              coverExists={state?.cover_exists ?? {}}
-              keyword={debouncedKw}
-              selectedKey={selectedTrackKey}
-              onSelectTrack={(albumIdx, trackIdx) =>
-                setDrawer({ kind: "track", albumIdx, trackIdx })
-              }
-              onGoSettings={() => switchTab("settings")}
-            />
-          )}
-
-          {activeTab === "catalog" && (
-            <CatalogView
-              summary={cs}
-              syncCursors={state?.sync_cursors ?? []}
-              page={catPage}
-              provider={catProvider}
-              selectedAlbumKey={selectedCatalogKey}
-              onProviderChange={(p) => {
-                setCatProvider(p);
-                setCatOffset(0);
-              }}
-              onPageChange={(off) => setCatOffset(off)}
-              onSelectAlbum={(album) => setDrawer({ kind: "catalog", album })}
-            />
-          )}
-
-          {activeTab === "aliases" && (
-            <AliasesView
-              page={aliasPage}
-              provider={aliasProvider}
-              onProviderChange={(p) => {
-                setAliasProvider(p);
-                setAliasOffset(0);
-              }}
-              onPageChange={(off) => setAliasOffset(off)}
-              onPinAlias={async (canonical, aliases) => {
-                await saveCircleAlias(canonical, aliases);
-                await refreshAliases();
-                await refreshState(`已钉选社团标准名: ${canonical}`);
-              }}
-            />
-          )}
-
-          {activeTab === "settings" && (
-            <CheckpointsView
-              state={state}
-              keyword={debouncedKw}
-              onTriggerSync={handleIncrementalSync}
-              onSaveConfig={async (cfg: {
-                source_root: string;
-                target_root: string;
-                output_format: OutputAudioFormat;
-                providers: ProviderKind[];
-                offline: boolean;
-                rebuild_plan: boolean;
-              }) => {
-                try {
-                  const res = await updateServerConfig(cfg);
-                  await refreshState(
-                    res.plan
-                      ? `配置已保存并生成计划 (${res.plan.summary.total_albums} 碟 / ${res.plan.summary.total_tracks} 轨)`
-                      : "配置已保存",
-                  );
-                } catch (err) {
-                  setBanner({
-                    text: `配置保存失败: ${err instanceof Error ? err.message : String(err)}`,
-                    isError: true,
+            {activeTab === "aliases" && (
+              <AliasesView
+                page={aliasPage}
+                loading={pageLoading}
+                loadError={loadError}
+                provider={aliasProvider}
+                onProviderChange={(p) => {
+                  setAliasProvider(p);
+                  setAliasOffset(0);
+                }}
+                onPageChange={setAliasOffset}
+                onPinAlias={async (canonical, aliases) => {
+                  await saveCircleAlias(canonical, aliases);
+                  await refreshState(`已钉选社团标准名: ${canonical}`, {
+                    aliasesChanged: true,
                   });
-                }
-              }}
-            />
-          )}
+                }}
+              />
+            )}
+
+            {activeTab === "settings" && (
+              <CheckpointsView
+                state={state}
+                keyword={debouncedKw}
+                onTriggerSync={handleIncrementalSync}
+                onSaveConfig={async (cfg) => {
+                  try {
+                    const res = await updateServerConfig(cfg);
+                    await refreshState(
+                      res.plan
+                        ? `配置已保存并生成计划 (${res.plan.summary.total_albums} 碟 / ${res.plan.summary.total_tracks} 轨)`
+                        : "配置已保存",
+                    );
+                  } catch (err) {
+                    setBanner({
+                      text: `配置保存失败: ${err instanceof Error ? err.message : String(err)}`,
+                      isError: true,
+                    });
+                  }
+                }}
+              />
+            )}
+          </div>
         </main>
 
         <RightDrawer
           selection={drawer}
           state={state}
           onClose={() => setDrawer(null)}
-          onSelectTrack={(albumIdx, trackIdx) =>
-            setDrawer({ kind: "track", albumIdx, trackIdx })
-          }
+          onSelectTrack={selectTrack}
           onPinAliasAndReplan={async (canonical, alias) => {
             await saveCircleAlias(canonical, [alias]);
             await rebuildPlan();
-            await refreshState(`已将「${alias}」归一至「${canonical}」并更新计划`);
+            await refreshState(
+              `已将「${alias}」归一至「${canonical}」并更新计划`,
+              { aliasesChanged: true },
+            );
           }}
-          onFilterByCircle={(circle) => {
-            setActiveTab("catalog");
-            setKeyword(circle);
-          }}
+          onFilterByCircle={(circle) => showCredit({ circle, artist: "" })}
+          onFilterByArtist={(artist) => showCredit({ circle: "", artist })}
         />
       </div>
     </div>

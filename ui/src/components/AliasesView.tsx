@@ -1,16 +1,23 @@
 import { useState } from "react";
+import type { ReactElement } from "react";
 import type { CircleAliasEntry, PagedResponse } from "../types";
+import { PageHeading, Pagination, SourceFilter } from "./LibraryControls";
 
 interface Props {
   page: PagedResponse<CircleAliasEntry>;
+  loading: boolean;
+  loadError?: ReactElement | null;
   provider: string;
   onProviderChange: (provider: string) => void;
   onPageChange: (nextOffset: number) => void;
   onPinAlias: (canonical: string, aliases: string[]) => Promise<void>;
 }
 
+/** Manage canonical circle names and alternate spellings. */
 export function AliasesView({
   page,
+  loading,
+  loadError,
   provider,
   onProviderChange,
   onPageChange,
@@ -19,9 +26,9 @@ export function AliasesView({
   const [canonical, setCanonical] = useState("");
   const [aliasesRaw, setAliasesRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
-
-  const currentPage = Math.floor(page.offset / page.limit) + 1;
-  const totalPages = Math.max(1, Math.ceil(page.total / page.limit));
+  const [error, setError] = useState("");
+  const failed = Boolean(loadError) && page.items.length === 0;
+  const count = loading ? "搜索中…" : page.total.toLocaleString() + " 条记录";
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -30,76 +37,77 @@ export function AliasesView({
       .split(",")
       .map((x) => x.trim())
       .filter(Boolean);
-    if (!canon || list.length === 0) return;
+    if (!canon || list.length === 0) {
+      setError("请填写标准名和至少一个别名。");
+      return;
+    }
+    setError("");
     setSubmitting(true);
     try {
       await onPinAlias(canon, list);
       setCanonical("");
       setAliasesRaw("");
+    } catch (err) {
+      setError(
+        "保存别名失败，" + (err instanceof Error ? err.message : String(err)),
+      );
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="pane-fade">
-      <form className="filter-strip" onSubmit={handleAdd}>
-        <select
-          className="ctrl-select"
+    <>
+      <PageHeading title="社团别名" count={failed ? "" : count} />
+      <form className="filter-strip aliases-form" onSubmit={handleAdd}>
+        <SourceFilter
           value={provider}
-          onChange={(e) => onProviderChange(e.target.value)}
-          style={{ width: 128 }}
-        >
-          <option value="">全部来源</option>
-          <option value="manual">手动钉选 (manual)</option>
-          <option value="touhoudb">TouhouDB</option>
-          <option value="vocadb">VocaDB</option>
-          <option value="utaitedb">UtaiteDB</option>
-          <option value="bangumi">Bangumi</option>
-        </select>
-
+          onChange={onProviderChange}
+          includeManual
+        />
         <input
-          className="ctrl-input"
-          style={{ width: 200 }}
-          placeholder="归一标准主名 (如 Alstroemeria Records)"
+          aria-label="社团标准名"
+          placeholder="社团标准名"
           value={canonical}
           onChange={(e) => setCanonical(e.target.value)}
+          required
         />
         <input
-          className="ctrl-input"
-          style={{ width: 280 }}
-          placeholder="异体字 / 假名别名，逗号分隔"
+          aria-label="别名"
+          placeholder="别名，多个用逗号分隔"
           value={aliasesRaw}
           onChange={(e) => setAliasesRaw(e.target.value)}
+          required
         />
-        <button type="submit" className="btn primary" disabled={submitting}>
+        <button type="submit" className="primary" disabled={submitting}>
           钉选别名
         </button>
-
-        <div className="filter-right">
-          <span className="muted">共 {page.total.toLocaleString()} 条</span>
-        </div>
       </form>
-
-      <div className="table-wrap">
+      {error && (
+        <p className="error-message" role="alert">
+          {error}
+        </p>
+      )}
+      {loadError}
+      <div className="table-wrap" aria-busy={loading} hidden={failed}>
         <table className="compact-table">
           <thead>
             <tr>
               <th style={{ width: "30%" }}>社团归一标准名</th>
               <th>异体字 / 罗马音 / 假名别名</th>
               <th style={{ width: "24%" }}>归一化键 (Key)</th>
-              <th style={{ width: 78 }}>来源</th>
+              <th style={{ width: 92 }}>来源</th>
             </tr>
           </thead>
           <tbody>
-            {page.items.length === 0 ? (
+            {failed ? null : loading || page.items.length === 0 ? (
               <tr>
                 <td
                   colSpan={4}
                   className="muted"
                   style={{ textAlign: "center", padding: "22px 0" }}
                 >
-                  当前筛选无社团别名记录
+                  {loading ? "搜索中…" : "当前筛选无社团别名记录"}
                 </td>
               </tr>
             ) : (
@@ -110,7 +118,9 @@ export function AliasesView({
                   title="点击填入标准主名输入框"
                 >
                   <td>
-                    <span className="item-title">{item.canonical_name}</span>
+                    <button type="button" className="item-title">
+                      {item.canonical_name}
+                    </button>
                   </td>
                   <td title={item.alias_raw}>{item.alias_raw}</td>
                   <td className="mono muted">{item.alias_norm}</td>
@@ -128,27 +138,7 @@ export function AliasesView({
         </table>
       </div>
 
-      <div className="pagination">
-        <button
-          type="button"
-          className="btn"
-          disabled={page.offset <= 0}
-          onClick={() => onPageChange(Math.max(0, page.offset - page.limit))}
-        >
-          上一页
-        </button>
-        <span className="muted">
-          第 {currentPage} / {totalPages.toLocaleString()} 页
-        </span>
-        <button
-          type="button"
-          className="btn"
-          disabled={page.offset + page.limit >= page.total}
-          onClick={() => onPageChange(page.offset + page.limit)}
-        >
-          下一页
-        </button>
-      </div>
-    </div>
+      {!loading && <Pagination page={page} onPageChange={onPageChange} />}
+    </>
   );
 }
