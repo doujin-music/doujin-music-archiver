@@ -1,0 +1,146 @@
+x-base: &base
+  image: doujin-catalog:20261217
+  user: "1000:1000"
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 45s
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-worker: &worker
+  <<: *base
+  networks: [jobs]
+  depends_on:
+    scheduler:
+      condition: service_healthy
+  entrypoint: ["python3", "-B", "-u", "-m", "data_enrichment.vocadb_worker", "--ids-dir", "/app/ids"]
+
+services:
+  api:
+    <<: *base
+    networks: [catalog]
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./doujin-music-archiver:/app/doujin-music-archiver:ro
+      - ./data:/app/data
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        test -s /app/data/cache.db
+        exec /app/doujin-music-archiver --cache-db /app/data/cache.db serve \
+          --bind 0.0.0.0:8787 --source /app/data/unused-source \
+          --target /app/data/unused-target --plan /app/data/unused-plan.json --offline
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8787/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  android-http:
+    <<: *base
+    # The existing router's HTTP forward only works on the LAN listener.
+    # Limit this exception to the read-only proxy, without data or TLS keys.
+    network_mode: host
+    depends_on: &needs-api
+      api:
+        condition: service_healthy
+    entrypoint: ["/app/gateway", "-backend", "127.0.0.1:8787"]
+    command: ["-listen", "${CATALOG_LAN_IP:?set CATALOG_LAN_IP}:8787", "-catalog-http"]
+    volumes:
+      - &binary ${HOME}/.local/lib/doujin-music-archiver/container-gateway:/app/gateway:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "8", "http://${CATALOG_LAN_IP}:8787/api/catalog?limit=1"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+
+  android-https:
+    <<: *base
+    networks: [catalog]
+    depends_on: *needs-api
+    entrypoint: ["/app/gateway", "-backend", "api:8787"]
+    command: ["-listen", "0.0.0.0:18787", "-cert", "/tls/public.crt", "-key", "/tls/public.key"]
+    ports:
+      - "${CATALOG_LAN_IP:?set CATALOG_LAN_IP}:18787:18787"
+    volumes:
+      - *binary
+      - ${HOME}/.config/doujin-music-archiver/private-catalog/public.crt:/tls/public.crt:ro
+      - ${HOME}/.config/doujin-music-archiver/private-catalog/public.key:/tls/public.key:ro
+
+  scheduler:
+    <<: *base
+    build: ./docker
+    networks: [jobs]
+    command: ["python3", "-B", "-u", "/app/docker/scheduler.py"]
+    volumes:
+      - ./docker:/app/docker:ro
+      - ./maintenance:/app/maintenance:ro
+      - ./doujin-music-archiver:/app/doujin-music-archiver:ro
+      - ./datadb/bangumi_archive_latest.zip:/app/datadb/bangumi_archive_latest.zip:ro
+      - ./data:/app/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          for site in vocadb touhoudb utaitedb; do
+            test -s "/app/data/enrichment/ids/$$site.json" || exit 1
+          done
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  lyrics-worker:
+    <<: *base
+    networks: [jobs]
+    depends_on:
+      scheduler:
+        condition: service_healthy
+    command: ["python3", "-B", "-u", "/app/docker/lyrics_worker.py"]
+    volumes:
+      - ./docker:/app/docker:ro
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-B", "/app/docker/lyrics_worker.py", "--health"]
+      interval: 1m
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  vocadb:
+    <<: *worker
+    command: ["--provider", "vocadb"]
+    volumes:
+      - &scripts ./data_enrichment:/app/data_enrichment:ro
+      - &ids ./data/enrichment/ids:/app/ids:ro
+      - ./data/enrichment/cache/vocadb:/app/data/enrichment/cache/vocadb
+
+  touhoudb:
+    <<: *worker
+    command: ["--provider", "touhoudb"]
+    volumes:
+      - *scripts
+      - *ids
+      - ./data/enrichment/cache/touhoudb:/app/data/enrichment/cache/touhoudb
+
+  utaitedb:
+    <<: *worker
+    command: ["--provider", "utaitedb"]
+    volumes:
+      - *scripts
+      - *ids
+      - ./data/enrichment/cache/utaitedb:/app/data/enrichment/cache/utaitedb
+
+networks:
+  catalog: {}
+  jobs: {}

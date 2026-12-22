@@ -1,0 +1,121 @@
+# 服务器容器运行说明
+
+服务器在项目根目录使用 `docker-compose.yml`。
+当前部署使用独立的 `docker-compose` 命令，所有容器均以 UID 和 GID 1000 运行，根文件系统只读，关闭额外的 Linux capabilities。
+Docker 按 `unless-stopped` 重启容器。
+宿主机需先挂载项目磁盘，再启动这些容器。
+
+## 容器与数据
+
+| 容器 | 职责 | 数据访问 |
+|---|---|---|
+| `api` | 运行现有 Rust 后端 | 挂载 `data/`，仅在宿主机回环地址发布完整 API |
+| `android-http` | Android 默认 HTTP 入口 | 无曲库和密钥挂载，只允许读取专辑、分轨、作者、歌词和实体发行资料 |
+| `android-https` | 保留原 HTTPS 来源 IP 限制 | 只读挂载现有网关证书和对应私钥，不挂载 CA 私钥 |
+| `scheduler` | 北京时间中午同步四站并维护，空闲时连续补录实体发行资料 | 挂载 `data/`，只读使用 `datadb/bangumi_archive_latest.zip` |
+| `lyrics-worker` | 常驻同步三站歌曲页和歌词 | 歌词归档与断点在 `data/lyrics/progress.db`，已关联的分轨写入 `data/cache.db` |
+| `vocadb`、`touhoudb`、`utaitedb` | 各自校验缓存、续抓缺失专辑、完成后每 6 小时复查 | 只读挂载编号快照，仅可写入各自的 `data/enrichment/cache/<站点>/` |
+
+服务器的 HTTP 入口经外部端口转发。
+部署时桥接端口在本机可用，公网请求失败，因此只让 `android-http` 使用宿主机网络，监听指定的局域网 IP 和原端口 8787。
+该入口保持 HTTP，转发的搜索内容未经 TLS 加密。
+HTTPS 入口用桥接网络发布到指定局域网地址的 18787 端口。
+两个入口的只读白名单仅包含 `GET /api/catalog`、`GET /api/catalog/tracks`、`GET /api/catalog/artist`、`GET /api/catalog/lyrics` 和 `GET /api/catalog/releases`。
+管理接口请在服务器通过 `127.0.0.1:8787` 使用。
+
+调度器按 TouhouDB、UtaiteDB、VocaDB、Bangumi 的顺序进行增量同步。
+单站失败仍继续后面的站点和维护，四站增量同步共限时 4 小时，维护限时 1 小时。
+
+`data/scheduler.lock` 使用文件锁防止重叠。
+`data/scheduler.last` 记录最近完成的调度日期，包括部分失败的轮次。
+首次部署将最近已到点的时段交由原任务负责，避免重复抓取。
+之后停机错过多个时段时，只补最近一轮。
+启动和每轮调度结束时，调度器读取 SQLite 并原子替换 `data/enrichment/ids/<站点>.json`。
+专辑补抓容器不接触线上数据库，抓取详情单独保存，见[补录说明](../data_enrichment/README.md)。
+
+## 连续补录实体发行资料
+
+调度器启动时和中午维护后，轮流为 TouhouDB、UtaiteDB 和 VocaDB 运行 `sync-releases --provider <站点> --pages 5`。
+每批最多 5 页，限时 5 分钟，同站两批至少间隔 1 秒，每天不限批数。
+Rust 每页提交一次，同时保存该站的发行断点，重启后从已提交的位置继续。
+成功执行但断点没有前进时，该站本轮结束。
+距离下次中午同步不足或等于 5 分钟时停止启动新批次。
+发行补录不占用中午同步的文件锁，歌词任务可以继续运行。
+
+单站失败或超时后，其他站点继续补录。
+失败站点分别等待 10、30、60 分钟后重试，连续四次失败则保留断点，等下一轮再试。
+查看最近的批次、断点和重试记录可运行 `docker-compose logs --tail=50 scheduler`。
+
+## 常驻歌词采集
+
+`lyrics-worker` 使用 VocaDB、TouhouDB 和 UtaiteDB 的 `/api/songs` 接口，按添加时间倒序读取 `fields=Lyrics`，每页最多 100 首。
+`advancedFilters[0][filterType]=Lyrics` 和 `advancedFilters[0][param]=*` 将结果限制为有任意语言歌词条目的歌曲。
+三站共用 120 秒请求间隔，失败和重启也保留请求时间。
+全量扫描的相邻页面重叠一首，每天另从首页追到上次已采集的歌曲。
+每个站点全量结束 30 天后再扫描一轮，复查旧歌和列表变动。
+HTTP 403 至少暂停该站 6 小时，429 至少暂停 1 小时，按更长的 `Retry-After` 等待。
+网络错误、分页结构异常或筛选失效时保留原页，连续失败时逐步延长到每天再试一次。
+
+采集时忽略空白语言代码，缺少语言信息的歌词标为 `und`。
+单首歌曲的歌词解析失败时，按站点和歌曲编号记入 `data/lyrics/progress.db` 的 `song_retries` 表。
+待补抓记录、其他歌曲和分页断点在同一笔归档事务中提交。
+首次补抓至少等待 10 分钟，使用 `/api/songs/{id}?fields=Lyrics`，三站共用原请求间隔，每 10 分钟最多补抓一首。
+补抓成功或正常分页再次取得该歌曲后自动移出队列。
+单曲补抓不改变全量和增量断点，遇到 HTTP 403、429 时仍遵守站点限流。
+
+归档按站点与歌曲编号保存检查时间、歌词版本、语言、来源和正文，包括暂未关联专辑的歌曲。
+仅将能精确匹配的歌词同步到现有分轨，每天从归档补一次新增关联。
+空结果保留旧歌词和时间轴，离线导入与单曲刷新见[作者主页与歌词](../README.md#作者主页与歌词)。
+`data/lyrics/worker.lock` 提供单实例锁和心跳。
+中午调度期间由 `scheduler` 持有 `data/catalog-sync.lock`，歌词任务自动等待。
+
+首次切换筛选时，`lyrics_v2.sql` 将原先的三站断点存入 `unfiltered_progress`，保留已有歌词和重试时间。
+筛选后的列表从偏移量 0 开始，每页成功写入曲库后，在同一笔 SQLite 事务中保存归档和对应站点的断点。
+重启时从 `data/lyrics/progress.db` 读取断点，未提交的页面会重新处理。
+保留项目的 `data/` 挂载即可续抓。
+
+在服务器项目根目录查看各站进度，`total` 是筛选后的歌曲总量，`filtered_songs` 是筛选后已检查的去重歌曲数。
+`songs` 包含旧任务的历史歌曲，`with_lyrics` 为有正文的歌曲数，`versions` 为归档版本数。
+`next_start` 与 `head_start` 分别为全量和每日增量的下一页偏移量，`rounds` 为已完成轮次，`retry_at` 为出错后最早重试的 Unix 秒数。
+`pending_repairs` 为待补抓的歌曲数。
+
+```sh
+docker-compose exec -T lyrics-worker python3 -B /app/docker/lyrics_worker.py --status
+docker-compose logs --tail=20 lyrics-worker
+```
+
+## 运行和验证
+
+在服务器项目根目录执行。
+保留现有 `.env` 中的 `CATALOG_LAN_IP`，以及用户目录中的网关证书和二进制。
+初次准备时应先核对服务器已有的 `maintenance/`、`android-gateway/`、`doujin-music-archiver`、`data/cache.db` 和 Bangumi 归档。
+本地开发仓库不包含所有的服务器专用文件。
+
+```sh
+docker-compose config -q
+docker-compose up -d --no-build --no-recreate
+docker-compose ps
+docker-compose logs --tail=20 scheduler lyrics-worker vocadb touhoudb utaitedb
+curl -fsS http://127.0.0.1:8787/api/health
+```
+
+首次构建或需要更新时，从项目根目录构建运行镜像和容器专用网关。
+运行镜像只包含 Python、系统库和同步工具，数据、密钥与项目代码不进入构建上下文。
+
+```sh
+docker build -t doujin-catalog:20261217 ./docker
+(cd android-gateway && CGO_ENABLED=0 go build -trimpath -o "$HOME/.local/lib/doujin-music-archiver/container-gateway" .)
+```
+
+修改挂载目录内的 Python 脚本后，重启对应容器即可加载。
+从旧版切换时，先在中午任务结束后执行 `docker-compose restart scheduler`，使旧的每日歌词任务退出，再启动 `lyrics-worker`。
+修改镜像、Compose 配置或单文件挂载的二进制时，需要重新创建受影响的容器。
+重新部署前应确认没有同项目的旧调度器或重复抓取进程。
+无需在宿主机安装项目的 systemd 服务或 cron 任务。
+
+## 离线检查
+
+```sh
+python3 -B -m unittest discover -s docker -p 'test_*.py'
+python3 -B -m unittest discover -s data_enrichment/tests -t .
+```
