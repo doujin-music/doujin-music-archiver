@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_USER_AGENT: &str =
-    "doujin-music-archiver/0.1.0 (+https://github.com/SiIverAsh/doujin-music-archiver)";
+    "doujin-music-archiver/0.1.0 (+https://github.com/doujin-music/doujin-music-archiver)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderEndpoints {

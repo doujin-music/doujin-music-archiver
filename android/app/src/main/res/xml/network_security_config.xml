@@ -1,4 +1,0 @@
-<network-security-config>
-    <!-- 曲库主机由用户在运行时填写，无法预先枚举。 -->
-    <base-config cleartextTrafficPermitted="true" />
-</network-security-config>

@@ -6,9 +6,7 @@
 - **方向**：二次元工具与自托管
 - **预估工作量**：🔨 周末级 (1-2天)
 - **技术栈**：Rust / Go 单文件 CLI
-- **关联仓库**：`SiIverAsh/doujin-music-archiver`
-
-[📦 关联仓库: SiIverAsh/doujin-music-archiver](https://github.com/SiIverAsh/doujin-music-archiver)
+- **关联仓库** [doujin-music/doujin-music-archiver](https://github.com/doujin-music/doujin-music-archiver)
 
 ### 定位与痛点
 M3 / Comiket 同人音乐碟与动画角色歌抓轨后普遍存在 Shift-JIS 文件名乱码、CUE 分轨编码错误、同人社团罗马音/异体字分裂，以及缺少东方/术曲/游戏原曲溯源标签的问题。

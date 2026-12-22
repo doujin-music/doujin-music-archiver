@@ -26,9 +26,7 @@ _SONG_ID: Final = re.compile(r"[1-9][0-9]{0,19}")
 _LANGUAGE: Final = re.compile(
     r"([a-zA-Z]{2,3})(?:-([a-zA-Z]{4}))?(?:-([a-zA-Z]{2}|[0-9]{3}))?"
 )
-_USER_AGENT: Final = (
-    "doujin-music-archiver/0.1.0 (+https://github.com/SiIverAsh/doujin-music-archiver)"
-)
+_USER_AGENT: Final = "doujin-music-archiver/0.1.0 (+https://github.com/doujin-music/doujin-music-archiver)"
 
 
 @dataclass(frozen=True, slots=True)

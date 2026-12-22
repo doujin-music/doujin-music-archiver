@@ -2,6 +2,8 @@
 
 同人音乐（M3 / Comiket / 例大祭）与动画角色歌抓轨归档与原曲溯源单文件 CLI。
 
+Android 客户端已独立维护，源码和构建说明见 [doujin-music-android](https://github.com/doujin-music/doujin-music-android)。
+
 ## 核心能力
 
 - **编码检测与乱码逆向恢复**：自动识别 `Shift_JIS` / `EUC-JP` / `GB18030` / `UTF-8-BOM` / `UTF-16` CUE 与文本，支持中文 Windows (`GBK`) 或西欧环境解压导致的日文文件名乱码逆向还原。
@@ -300,3 +302,7 @@ npm --prefix ui ci
 npm --prefix ui run build
 node --test ui/test/*.test.mjs
 ```
+
+## 许可证
+
+本项目使用 [MIT 许可证](LICENSE)。
