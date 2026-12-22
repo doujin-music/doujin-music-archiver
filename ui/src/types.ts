@@ -10,6 +10,7 @@ export type OutputAudioFormat = "flac" | "wav" | "copy";
 
 export type ActiveTab = "archive" | "catalog" | "aliases" | "settings";
 export type ViewMode = "table" | "grid";
+export type CatalogSort = "" | "release_desc" | "release_asc";
 
 export interface CreditFilters {
   circle: string;

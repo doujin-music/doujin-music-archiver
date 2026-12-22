@@ -355,6 +355,11 @@
   margin-top: 2px;
 }
 
+.card-grid[data-sort] .work-card-tags .tag-pill:last-child {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
 .work-card-kicker .mono,
 .work-card-meta,
 .tag-pill {
@@ -414,7 +419,9 @@
 
 @media (max-width: 1000px) {
   .archive-table tr > :nth-child(5),
-  .catalog-table tr > :is(:nth-child(5), :nth-child(6)) {
+  .catalog-table tr > :nth-child(5),
+  .catalog-table:not([data-sort]) tr > :nth-child(6),
+  .catalog-table[data-sort] tr > :nth-child(2) {
     display: none;
   }
 }

@@ -4,6 +4,7 @@ import { formatEta } from "../api";
 import type {
   CatalogAlbumRow,
   CatalogSearchMatch,
+  CatalogSort,
   CatalogSummary,
   PagedResponse,
   SyncCursorRecord,
@@ -28,11 +29,19 @@ interface Props extends ViewOptions, CreditFilterProps {
   syncCursors: SyncCursorRecord[];
   page: PagedResponse<CatalogAlbumRow>;
   provider: string;
+  sort: CatalogSort;
   selectedAlbumKey: string | null;
   onProviderChange: (provider: string) => void;
+  onSortChange: (sort: CatalogSort) => void;
   onPageChange: (nextOffset: number) => void;
   onSelectAlbum: (album: CatalogAlbumRow) => void;
 }
+
+const SORT_OPTIONS: readonly { value: CatalogSort; label: string }[] = [
+  { value: "", label: "默认排序" },
+  { value: "release_desc", label: "最新发行" },
+  { value: "release_asc", label: "最早发行" },
+];
 
 const MATCH_LABELS: Record<CatalogSearchMatch["field"], string> = {
   title: "专辑",
@@ -106,8 +115,10 @@ export function CatalogView({
   syncCursors,
   page,
   provider,
+  sort,
   selectedAlbumKey,
   onProviderChange,
+  onSortChange,
   onPageChange,
   onSelectAlbum,
 }: Props) {
@@ -134,6 +145,20 @@ export function CatalogView({
       />
       <div className="filter-strip">
         <SourceFilter value={provider} onChange={onProviderChange} />
+        <select
+          aria-label="作品排序"
+          value={sort}
+          onChange={(event) => {
+            const selected = SORT_OPTIONS[event.currentTarget.selectedIndex];
+            if (selected) onSortChange(selected.value);
+          }}
+        >
+          {SORT_OPTIONS.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
         <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
         <ActionButton
           type="button"
@@ -250,7 +275,10 @@ export function CatalogView({
         />
       ) : viewMode === "table" ? (
         <div className="table-wrap">
-          <table className="compact-table catalog-table">
+          <table
+            className="compact-table catalog-table"
+            data-sort={sort || undefined}
+          >
             <thead>
               <tr>
                 <th style={{ width: 95 }}>数据源</th>
@@ -297,7 +325,7 @@ export function CatalogView({
           </table>
         </div>
       ) : (
-        <div className="card-grid">
+        <div className="card-grid" data-sort={sort || undefined}>
           {page.items.map((album) => {
             const key = album.provider + ":" + album.album_id;
             return (
@@ -311,7 +339,7 @@ export function CatalogView({
                 tags={[
                   album.track_count + " 轨",
                   album.event_name,
-                  album.release_date,
+                  album.release_date || (sort ? "日期未知" : null),
                 ]}
                 selected={selectedAlbumKey === key}
                 onOpen={() => onSelectAlbum(album)}

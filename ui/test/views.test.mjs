@@ -227,6 +227,35 @@ test("曲库和别名查询传递取消信号并保留搜索词中的特殊字�
   ]);
 });
 
+test("曲库分页将发售顺序与筛选一起传给后端，默认排序省略参数", async (t) => {
+  const { fetchCatalogPage } = await vite.ssrLoadModule("/src/api.ts");
+  const { signal } = new AbortController();
+  const filters = {
+    provider: "touhoudb",
+    q: "Bad Apple!!",
+    circle: "Alstroemeria Records",
+    artist: "nomico",
+    limit: 50,
+    offset: 50,
+  };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(options.signal, signal);
+    const url = new URL(path, "http://localhost");
+    requests.push(Object.fromEntries(url.searchParams));
+    return Response.json({ items: [], total: 0, limit: 50, offset: 50 });
+  });
+  for (const sort of ["", "release_desc", "release_asc"]) {
+    await fetchCatalogPage({ ...filters, sort }, signal);
+  }
+  const params = { ...filters, limit: "50", offset: "50" };
+  assert.deepEqual(requests, [
+    params,
+    { ...params, sort: "release_desc" },
+    { ...params, sort: "release_asc" },
+  ]);
+});
+
 test("轮询只在曲库数据变化或同步结束时刷新分页", async () => {
   const { searchDataChanged } = await vite.ssrLoadModule("/src/api.ts");
   const state = {
@@ -381,6 +410,29 @@ const catalogSearch = {
   credits: { circle: "", artist: "" },
   viewMode: "grid",
 };
+
+test("网格与表格保留选定的发行排序及后端的作品顺序", async () => {
+  const first = {
+    provider: "touhoudb",
+    album_id: "2",
+    title: "春",
+    track_count: 2,
+    release_date: "2020-04-01",
+  };
+  const second = { ...first, album_id: "1", title: "冬", release_date: null };
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("CatalogView", {
+      ...catalogSearch,
+      viewMode,
+      sort: "release_asc",
+      page: { offset: 0, limit: 50, total: 2, items: [first, second] },
+    });
+    assert.match(html, /aria-label="作品排序"/);
+    assert.match(html, /value="release_desc">最新发行/);
+    assert.match(html, /value="release_asc" selected="">最早发行/);
+    assert.match(html, /春.*2020-04-01.*冬/);
+  }
+});
 
 test("曲库搜索未完成时不显示空结果", async () => {
   const html = await renderView("CatalogView", {

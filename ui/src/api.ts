@@ -2,6 +2,7 @@ import type {
   ApplyReport,
   ArchivePlan,
   CatalogAlbumRow,
+  CatalogSort,
   CatalogTrackRow,
   CircleAliasEntry,
   CreditFilters,
@@ -62,11 +63,12 @@ export function searchDataChanged(
   );
 }
 
-/** Apply all filters before pagination, cancelling superseded requests. */
+/** Request a sorted page from the server, cancelling superseded requests. */
 export async function fetchCatalogPage(
   params: CreditFilters & {
     provider: string;
     q: string;
+    sort?: CatalogSort;
     limit: number;
     offset: number;
   },
@@ -80,6 +82,7 @@ export async function fetchCatalogPage(
     limit: String(params.limit),
     offset: String(params.offset),
   });
+  if (params.sort) qs.set("sort", params.sort);
   const res = await fetch(`/api/catalog?${qs.toString()}`, { signal });
   return readJson<PagedResponse<CatalogAlbumRow>>(res);
 }

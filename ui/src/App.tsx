@@ -23,6 +23,7 @@ import { RightDrawer } from "./components/RightDrawer";
 import type {
   ActiveTab,
   CatalogAlbumRow,
+  CatalogSort,
   CircleAliasEntry,
   CreditFilters,
   DrawerSelection,
@@ -77,6 +78,7 @@ export function App() {
   const [catalogCredits, setCatalogCredits] = useState(EMPTY_CREDITS);
   const [appliedCredits, setAppliedCredits] = useState(EMPTY_CREDITS);
   const [catProvider, setCatProvider] = useState("");
+  const [catSort, setCatSort] = useState<CatalogSort>("");
   const [catOffset, setCatOffset] = useState(0);
   const [catPage, setCatPage] =
     useState<PagedResponse<CatalogAlbumRow>>(EMPTY_CATALOG);
@@ -105,6 +107,7 @@ export function App() {
     appliedCredits,
     archiveCredits,
     catProvider,
+    catSort,
     aliasProvider,
   ]);
 
@@ -255,6 +258,7 @@ export function App() {
           {
             ...appliedCredits,
             provider: catProvider,
+            sort: catSort,
             q: debouncedKw,
             limit: EMPTY_CATALOG.limit,
             offset: catOffset,
@@ -317,6 +321,7 @@ export function App() {
   }, [
     activeTab,
     catProvider,
+    catSort,
     aliasProvider,
     catOffset,
     aliasOffset,
@@ -630,7 +635,12 @@ export function App() {
                 loading={pageLoading}
                 loadError={loadError}
                 provider={catProvider}
+                sort={catSort}
                 selectedAlbumKey={selectedCatalogKey}
+                onSortChange={(sort) => {
+                  setCatSort(sort);
+                  setCatOffset(0);
+                }}
                 onProviderChange={(p) => {
                   setCatProvider(p);
                   setCatOffset(0);
