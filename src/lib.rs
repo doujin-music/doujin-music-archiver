@@ -1,11 +1,15 @@
+pub mod bangumi;
 pub mod cache;
 pub mod cue;
 pub mod encoding;
 pub mod executor;
 pub mod incremental;
+pub mod lyric_sync;
+pub mod lyrics;
 pub mod models;
 pub mod planner;
 pub mod providers;
+pub mod releases;
 pub mod resolver;
 pub mod scanner;
 pub mod server;

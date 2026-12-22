@@ -308,6 +308,46 @@ fn full_catalog_sync_paginates_and_resumes_with_duplicate_tracking() {
 }
 
 #[test]
+fn vocadb_sync_imports_originals_then_adds_and_refreshes_songs() {
+    let server = MockMetadataServer::start();
+    let tmp = TempDir::new().unwrap();
+    let opts = server.vocadb_sync_options(&tmp, 2);
+    let cache = MetadataCache::open(&opts.cache_db).unwrap();
+
+    run_full_catalog_sync(&opts).unwrap();
+    assert!(cache.has_catalog_song("vocadb", "289").unwrap());
+    assert!(cache.has_catalog_song("vocadb", "290").unwrap());
+    assert!(!cache.has_catalog_song("vocadb", "291").unwrap());
+    let tracks = cache.get_catalog_album_tracks("vocadb", "82").unwrap();
+    assert_eq!(tracks[1].original_title.as_deref(), Some("Old title"));
+
+    run_incremental_catalog_sync(&opts).unwrap();
+    assert!(cache.has_catalog_song("vocadb", "291").unwrap());
+    let tracks = cache.get_catalog_album_tracks("vocadb", "82").unwrap();
+    assert_eq!(tracks[1].original_title.as_deref(), Some("Bad Apple!!"));
+}
+
+#[test]
+fn vocadb_incremental_sync_preserves_unfinished_original_song_offset() {
+    let server = MockMetadataServer::start();
+    let tmp = TempDir::new().unwrap();
+    let opts = server.vocadb_sync_options(&tmp, 1);
+    let cache = MetadataCache::open(&opts.cache_db).unwrap();
+
+    run_incremental_catalog_sync(&opts).unwrap();
+    let cursor = cache
+        .get_sync_cursor("vocadb:original_songs")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor.next_offset, 1);
+    assert!(!cache.has_catalog_song("vocadb", "290").unwrap());
+
+    run_incremental_catalog_sync(&opts).unwrap();
+    assert!(cache.has_catalog_song("vocadb", "290").unwrap());
+    assert!(cache.has_catalog_song("vocadb", "291").unwrap());
+}
+
+#[test]
 fn vocadb_offline_bundle_import_and_lineage_backfill() {
     let tmp = TempDir::new().unwrap();
     let cache_path = tmp.path().join("vocadb_import.db");
@@ -356,7 +396,11 @@ fn secondary_providers_bangumi_vgmdb_musicbrainz_contracts() {
         .search_provider(ProviderKind::Bangumi, &bgm_q, &cache)
         .unwrap();
     assert_eq!(bgm_hits.len(), 1);
-    assert_eq!(bgm_hits[0].circle.as_deref(), Some("ポニーキャニオン"));
+    assert_eq!(bgm_hits[0].circle, None);
+    assert_eq!(
+        cache.resolve_canonical_circle("ポニーキャニオン").unwrap(),
+        None
+    );
     assert_eq!(bgm_hits[0].tracks.len(), 2);
 
     let vgm_q = SearchQuery {
@@ -617,6 +661,21 @@ impl MockMetadataServer {
         }
     }
 
+    fn vocadb_sync_options(&self, tmp: &TempDir, max_pages: u64) -> SyncOptions {
+        SyncOptions {
+            cache_db: tmp.path().join("vocadb.db"),
+            providers: vec![ProviderKind::VocaDb],
+            endpoints: ProviderEndpoints {
+                vocadb_base: format!("{}/vocadb", self.base_url),
+                ..self.endpoints()
+            },
+            bangumi_token: None,
+            bangumi_mirror_prefix: String::new(),
+            page_delay_ms: 0,
+            max_pages_per_task: Some(max_pages),
+        }
+    }
+
     fn endpoints(&self) -> ProviderEndpoints {
         ProviderEndpoints {
             touhoudb_base: self.base_url.clone(),
@@ -640,6 +699,33 @@ impl Drop for MockMetadataServer {
 }
 
 fn route_mock_response(path: &str) -> &'static str {
+    if path.starts_with("/vocadb/api/songs?") && path.contains("songTypes=Original&") {
+        if path.contains("sort=AdditionDate") {
+            return r#"{"totalCount":3,"items":[
+                {"id":291,"name":"New original","songType":"Original"},
+                {"id":289,"name":"Bad Apple!!","songType":"Original"}
+            ]}"#;
+        }
+        if path.contains("start=0&") {
+            return r#"{"totalCount":2,"items":[
+                {"id":289,"name":"Old title","songType":"Original"}
+            ]}"#;
+        }
+        if path.contains("start=1&") {
+            return r#"{"totalCount":2,"items":[
+                {"id":290,"name":"Second original","songType":"Original"}
+            ]}"#;
+        }
+        return r#"{"totalCount":2,"items":[]}"#;
+    }
+    if path.starts_with("/vocadb/api/activityEntries") {
+        return r#"{"items":[{
+            "createDate":"2026-12-13T08:00:00.5Z",
+            "editEvent":"Updated",
+            "entry":{"id":289,"entryType":"Song","songType":"Original"}
+        }]}"#;
+    }
+    let path = path.strip_prefix("/vocadb").unwrap_or(path);
     if path.starts_with("/api/artists?") {
         if path.contains("start=0&") {
             r#"{

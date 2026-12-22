@@ -1,5 +1,6 @@
 use crate::cache::{
-    CatalogAlbumInput, CatalogSongInput, CatalogTrackInput, MetadataCache, SyncCursorRecord,
+    AlbumDetails, ArtistProfile, CatalogAlbumInput, CatalogSongInput, CatalogTrackInput,
+    MetadataCache, SyncCursorRecord, TrackDetails,
 };
 use crate::sync::load_or_init_cursor;
 use anyhow::{anyhow, Context, Result};
@@ -24,8 +25,6 @@ enum BundleLine {
     Artist {
         id: String,
         name: String,
-        #[serde(default)]
-        aliases: Vec<String>,
     },
     Song {
         id: String,
@@ -135,9 +134,9 @@ fn ingest_bundle_reader<R: BufRead>(
     let mut sng_cur = prepare_import_cursor(cache, "vocadb:original_songs", "original_songs")?;
     let mut alb_cur = prepare_import_cursor(cache, "vocadb:albums", "albums")?;
 
-    let mut art_batch: Vec<(String, Vec<String>, Option<String>)> = Vec::with_capacity(2000);
+    let mut art_batch = Vec::with_capacity(2000);
     let mut sng_batch: Vec<CatalogSongInput> = Vec::with_capacity(2000);
-    let mut alb_batch: Vec<CatalogAlbumInput> = Vec::with_capacity(500);
+    let mut alb_batch = Vec::with_capacity(500);
 
     for line_res in reader.lines() {
         let Ok(line) = line_res else {
@@ -152,12 +151,19 @@ fn ingest_bundle_reader<R: BufRead>(
         };
 
         match item {
-            BundleLine::Artist { id, name, aliases } => {
-                art_batch.push((name, aliases, Some(id)));
+            BundleLine::Artist { id, name } => {
+                // Compact artist lines do not identify circles. Only
+                // aliases attached to an album's circle are unambiguous.
+                art_batch.push(ArtistProfile {
+                    source_url: Some(format!("https://vocadb.net/Ar/{id}")),
+                    artist_id: id,
+                    name,
+                    ..Default::default()
+                });
                 report.artists_processed += 1;
                 if art_batch.len() >= 2000 {
                     let off = report.artists_processed;
-                    cache.commit_aliases_page(&mut art_cur, &art_batch, off)?;
+                    cache.commit_artist_profiles_page(&mut art_cur, &art_batch, &[], off)?;
                     art_batch.clear();
                 }
             }
@@ -178,7 +184,7 @@ fn ingest_bundle_reader<R: BufRead>(
                     song_type,
                     original_song_id: None,
                     source_work: None,
-                    length_seconds: dur,
+                    length_seconds: dur.filter(|&seconds| seconds > 0),
                     publish_date: date,
                     source_url: Some(url),
                 });
@@ -201,30 +207,15 @@ fn ingest_bundle_reader<R: BufRead>(
                 cov,
                 tracks,
             } => {
-                let mapped_tracks = tracks
-                    .into_iter()
-                    .map(|t| {
-                        let orig_url = t
-                            .oid
-                            .as_ref()
-                            .map(|oid| format!("https://vocadb.net/S/{oid}"));
-                        CatalogTrackInput {
-                            disc_number: t.d.max(1),
-                            track_number: t.n.max(1),
-                            title: t.t,
-                            artist: t.a,
-                            duration_seconds: t.dur,
-                            song_id: t.sid,
-                            original_song_id: t.oid,
-                            original_title: None,
-                            original_artist: None,
-                            original_work: None,
-                            original_url: orig_url,
-                        }
-                    })
-                    .collect();
+                let (mapped_tracks, entries): (Vec<_>, Vec<_>) =
+                    tracks.into_iter().map(convert_bundle_track).unzip();
+                let details = AlbumDetails {
+                    disc_count: mapped_tracks.iter().map(|track| track.disc_number).max(),
+                    tracks: entries,
+                    ..Default::default()
+                };
                 let source_url = Some(format!("https://vocadb.net/Al/{id}"));
-                alb_batch.push(CatalogAlbumInput {
+                let album = CatalogAlbumInput {
                     provider: "vocadb".to_string(),
                     album_id: id,
                     title,
@@ -237,11 +228,12 @@ fn ingest_bundle_reader<R: BufRead>(
                     cover_url: cov,
                     source_url,
                     tracks: mapped_tracks,
-                });
+                };
+                alb_batch.push((album, details));
                 report.albums_processed += 1;
                 if alb_batch.len() >= 500 {
                     let off = report.albums_processed;
-                    cache.commit_albums_page(&mut alb_cur, &alb_batch, off)?;
+                    cache.commit_detailed_albums_page(&mut alb_cur, &alb_batch, off)?;
                     alb_batch.clear();
                 }
             }
@@ -249,13 +241,18 @@ fn ingest_bundle_reader<R: BufRead>(
     }
 
     if !art_batch.is_empty() {
-        cache.commit_aliases_page(&mut art_cur, &art_batch, report.artists_processed)?;
+        cache.commit_artist_profiles_page(
+            &mut art_cur,
+            &art_batch,
+            &[],
+            report.artists_processed,
+        )?;
     }
     if !sng_batch.is_empty() {
         cache.commit_songs_page(&mut sng_cur, &sng_batch, report.songs_processed)?;
     }
     if !alb_batch.is_empty() {
-        cache.commit_albums_page(&mut alb_cur, &alb_batch, report.albums_processed)?;
+        cache.commit_detailed_albums_page(&mut alb_cur, &alb_batch, report.albums_processed)?;
     }
 
     let secs = start.elapsed().as_secs_f64().max(0.05);
@@ -265,6 +262,40 @@ fn ingest_bundle_reader<R: BufRead>(
 
     report.tracks_backfilled = cache.backfill_all_missing_lineages()?;
     Ok(report)
+}
+
+fn convert_bundle_track(track: BundleTrack) -> (CatalogTrackInput, TrackDetails) {
+    let song_id = track.sid.filter(|id| !id.is_empty() && id != "0");
+    let original_id = track.oid.filter(|id| !id.is_empty() && id != "0");
+    let duration_seconds = track.dur.filter(|&seconds| seconds > 0);
+    let details = TrackDetails {
+        disc_number: track.d.max(1),
+        track_number: track.n.max(1),
+        title: Some(track.t.clone()),
+        song_id: song_id.clone(),
+        source_url: song_id
+            .as_ref()
+            .map(|id| format!("https://vocadb.net/S/{id}")),
+        duration_seconds,
+        duration_source: duration_seconds.map(|_| "bundle.dur".to_owned()),
+        ..Default::default()
+    };
+    let input = CatalogTrackInput {
+        disc_number: details.disc_number,
+        track_number: details.track_number,
+        title: track.t,
+        artist: track.a,
+        duration_seconds,
+        song_id,
+        original_url: original_id
+            .as_ref()
+            .map(|id| format!("https://vocadb.net/S/{id}")),
+        original_song_id: original_id,
+        original_title: None,
+        original_artist: None,
+        original_work: None,
+    };
+    (input, details)
 }
 
 fn prepare_import_cursor(

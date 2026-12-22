@@ -124,7 +124,7 @@ fn convert_bgm_subject(
             continue;
         }
         match item.key.as_str() {
-            "厂牌" | "サークル" | "社团" | "录音" => {
+            "サークル" | "社团" | "Circle" => {
                 if circle.is_none() {
                     circle = Some(vals[0].clone());
                 }

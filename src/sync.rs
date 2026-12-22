@@ -1,5 +1,7 @@
+mod voca;
+
 use crate::cache::{
-    CatalogAlbumInput, CatalogSongInput, CatalogTrackInput, MetadataCache, SyncCursorRecord,
+    AlbumDetails, CatalogAlbumInput, CatalogTrackInput, MetadataCache, SyncCursorRecord,
 };
 use crate::models::ProviderKind;
 use crate::providers::{ProviderEndpoints, DEFAULT_USER_AGENT};
@@ -15,6 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub(crate) use voca::{
+    convert_voca_album_entry, convert_voca_song_entry, parse_album_release, voca_song_details,
+    VocaAlbumEntry, VocaArtistEntry, VocaSongEntry, ALBUM_FIELDS, ARTIST_FIELDS,
+};
 
 #[derive(Debug, Clone)]
 pub struct SyncOptions {
@@ -38,108 +44,6 @@ pub(crate) struct VocaPagedResponse<T> {
     pub(crate) items: Vec<T>,
     #[serde(default)]
     pub(crate) total_count: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct VocaArtistEntry {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    #[serde(default)]
-    pub(crate) additional_names: Option<String>,
-    #[serde(default)]
-    pub(crate) artist_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct VocaSongEntry {
-    pub(crate) id: u64,
-    pub(crate) name: Option<String>,
-    pub(crate) default_name: Option<String>,
-    pub(crate) artist_string: Option<String>,
-    pub(crate) song_type: Option<String>,
-    pub(crate) original_version_id: Option<u64>,
-    pub(crate) length_seconds: Option<u32>,
-    pub(crate) publish_date: Option<String>,
-    #[serde(default)]
-    pub(crate) albums: Vec<VocaAlbumBrief>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct VocaAlbumBrief {
-    pub(crate) name: String,
-    pub(crate) disc_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct VocaAlbumEntry {
-    pub(crate) id: u64,
-    name: String,
-    artist_string: Option<String>,
-    catalog_number: Option<String>,
-    release_event: Option<VocaNamedObj>,
-    release_date: Option<VocaOptDate>,
-    main_picture: Option<VocaPicObj>,
-    #[serde(default)]
-    artists: Vec<VocaAlbumArtistRef>,
-    #[serde(default)]
-    tracks: Vec<VocaAlbumTrackRef>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VocaNamedObj {
-    name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VocaOptDate {
-    year: Option<u32>,
-    month: Option<u32>,
-    day: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VocaPicObj {
-    url_original: Option<String>,
-    url_thumb: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VocaAlbumArtistRef {
-    #[serde(default)]
-    categories: String,
-    artist: Option<VocaAlbumArtistInner>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VocaAlbumArtistInner {
-    name: String,
-    additional_names: Option<String>,
-    artist_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VocaAlbumTrackRef {
-    #[serde(default = "default_disc")]
-    disc_number: u32,
-    track_number: u32,
-    name: String,
-    song: Option<VocaTrackSongRef>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VocaTrackSongRef {
-    id: u64,
-    artist_string: Option<String>,
-    length_seconds: Option<u32>,
-    original_version_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,10 +74,6 @@ struct BgmArchiveEpisodeLine {
     name: String,
     #[serde(default)]
     duration: String,
-}
-
-fn default_disc() -> u32 {
-    1
 }
 
 /// Run incremental, checkpoint-resumable full-catalog sync across all requested providers.
@@ -214,7 +114,7 @@ pub fn run_full_catalog_sync(opts: &SyncOptions) -> Result<()> {
                     &cache,
                     "vocadb",
                     &opts.endpoints.vocadb_base,
-                    false,
+                    true,
                     opts,
                 )?;
             }
@@ -303,9 +203,9 @@ fn sync_vocadb_artists(
         let url = format!(
             concat!(
                 "{}/api/artists?start={}&maxResults={}",
-                "&getTotalCount=true&artistTypes=Circle,Label&fields=AdditionalNames",
+                "&getTotalCount=true&artistTypes=Circle,Label&fields={}",
             ),
-            base, cur.next_offset, batch_size
+            base, cur.next_offset, batch_size, ARTIST_FIELDS
         );
         let body = match fetch_with_retry(http, &url, None) {
             Ok(b) => b,
@@ -327,9 +227,15 @@ fn sync_vocadb_artists(
         }
 
         let count = page.items.len() as u64;
+        let profiles: Vec<_> = page
+            .items
+            .iter()
+            .map(|artist| artist.profile(base))
+            .collect();
         let mapped: Vec<(String, Vec<String>, Option<String>)> = page
             .items
             .into_iter()
+            .filter(VocaArtistEntry::is_circle)
             .map(|a| {
                 let aliases = split_csv_names(a.additional_names.as_deref());
                 (a.name, aliases, Some(a.id.to_string()))
@@ -339,7 +245,7 @@ fn sync_vocadb_artists(
         let next_off = cur.next_offset + count;
         session_processed += count;
         update_speed_and_eta(&mut cur, run_start.elapsed(), session_processed, next_off);
-        cache.commit_aliases_page(&mut cur, &mapped, next_off)?;
+        cache.commit_artist_profiles_page(&mut cur, &profiles, &mapped, next_off)?;
 
         pages += 1;
         if let Some(tot) = cur.total_count {
@@ -414,50 +320,16 @@ fn sync_vocadb_original_songs(
         }
 
         let count = page.items.len() as u64;
-        let songs: Vec<CatalogSongInput> = page
+        let songs: Vec<_> = page
             .items
             .into_iter()
-            .map(|s| {
-                let sid = s.id;
-                let title = s
-                    .default_name
-                    .or(s.name)
-                    .unwrap_or_else(|| format!("Song #{sid}"));
-                let source_work = s
-                    .albums
-                    .iter()
-                    .find(|a| {
-                        a.disc_type
-                            .as_deref()
-                            .map(|dt| {
-                                matches!(dt, "Album" | "OriginalAlbum" | "VideoGame" | "Game")
-                            })
-                            .unwrap_or(false)
-                    })
-                    .or_else(|| s.albums.first())
-                    .map(|a| a.name.clone());
-                CatalogSongInput {
-                    provider: provider.to_string(),
-                    song_id: sid.to_string(),
-                    title,
-                    artist: s.artist_string.filter(|v| !v.is_empty()),
-                    song_type: s.song_type,
-                    original_song_id: s
-                        .original_version_id
-                        .filter(|&v| v > 0)
-                        .map(|v| v.to_string()),
-                    source_work,
-                    length_seconds: s.length_seconds.filter(|&v| v > 0),
-                    publish_date: s.publish_date.map(|d| d.chars().take(10).collect()),
-                    source_url: Some(format!("{base}/S/{sid}")),
-                }
-            })
+            .map(|song| convert_voca_song_entry(provider, base, song))
             .collect();
 
         let next_off = cur.next_offset + count;
         session_processed += count;
         update_speed_and_eta(&mut cur, run_start.elapsed(), session_processed, next_off);
-        cache.commit_songs_page(&mut cur, &songs, next_off)?;
+        cache.commit_detailed_songs_page(&mut cur, &songs, next_off)?;
 
         pages += 1;
         if let Some(tot) = cur.total_count {
@@ -508,9 +380,9 @@ fn sync_vocadb_albums(
         let url = format!(
             concat!(
                 "{}/api/albums?start={}&maxResults={}&getTotalCount=true",
-                "&fields=Artists,Tracks,Names,MainPicture,ReleaseEvent&songFields=Artists",
+                "&fields={}",
             ),
-            base, cur.next_offset, batch_size
+            base, cur.next_offset, batch_size, ALBUM_FIELDS
         );
         let body = match fetch_with_retry(http, &url, None) {
             Ok(b) => b,
@@ -532,7 +404,7 @@ fn sync_vocadb_albums(
         }
 
         let count = page.items.len() as u64;
-        let albums: Vec<CatalogAlbumInput> = page
+        let albums: Vec<_> = page
             .items
             .into_iter()
             .map(|item| convert_voca_album_entry(provider, base, item))
@@ -541,7 +413,7 @@ fn sync_vocadb_albums(
         let next_off = cur.next_offset + count;
         session_processed += count;
         update_speed_and_eta(&mut cur, run_start.elapsed(), session_processed, next_off);
-        cache.commit_albums_page(&mut cur, &albums, next_off)?;
+        cache.commit_detailed_albums_page(&mut cur, &albums, next_off)?;
 
         pages += 1;
         if let Some(tot) = cur.total_count {
@@ -556,102 +428,6 @@ fn sync_vocadb_albums(
     }
 
     Ok(())
-}
-
-pub(crate) fn convert_voca_album_entry(
-    provider: &str,
-    base: &str,
-    item: VocaAlbumEntry,
-) -> CatalogAlbumInput {
-    let mut circle: Option<String> = None;
-    let mut circle_aliases = Vec::new();
-
-    for a in &item.artists {
-        let is_circle = a.categories.contains("Circle")
-            || a.categories.contains("Label")
-            || a.artist
-                .as_ref()
-                .and_then(|i| i.artist_type.as_deref())
-                .map(|t| matches!(t, "Circle" | "Label"))
-                .unwrap_or(false);
-        if is_circle {
-            if let Some(inner) = &a.artist {
-                if circle.is_none() {
-                    circle = Some(inner.name.clone());
-                } else {
-                    circle_aliases.push(inner.name.clone());
-                }
-                circle_aliases.extend(split_csv_names(inner.additional_names.as_deref()));
-            }
-        }
-    }
-
-    let release_date = item
-        .release_date
-        .and_then(|d| match (d.year, d.month, d.day) {
-            (Some(y), Some(m), Some(day)) => Some(format!("{y:04}-{m:02}-{day:02}")),
-            (Some(y), Some(m), None) => Some(format!("{y:04}-{m:02}")),
-            (Some(y), None, None) => Some(format!("{y:04}")),
-            _ => None,
-        });
-
-    let cover_url = item
-        .main_picture
-        .and_then(|p| p.url_original.or(p.url_thumb))
-        .filter(|s| !s.is_empty());
-
-    let tracks = item
-        .tracks
-        .into_iter()
-        .map(|t| {
-            let orig_id = t
-                .song
-                .as_ref()
-                .and_then(|s| s.original_version_id)
-                .filter(|&id| id > 0)
-                .map(|id| id.to_string());
-            let orig_url = orig_id.as_ref().map(|oid| format!("{base}/S/{oid}"));
-            CatalogTrackInput {
-                disc_number: t.disc_number.max(1),
-                track_number: t.track_number,
-                title: t.name,
-                artist: t
-                    .song
-                    .as_ref()
-                    .and_then(|s| s.artist_string.clone())
-                    .filter(|s| !s.is_empty()),
-                duration_seconds: t
-                    .song
-                    .as_ref()
-                    .and_then(|s| s.length_seconds)
-                    .filter(|&d| d > 0),
-                song_id: t.song.as_ref().map(|s| s.id.to_string()),
-                original_song_id: orig_id,
-                original_title: None,
-                original_artist: None,
-                original_work: None,
-                original_url: orig_url,
-            }
-        })
-        .collect();
-
-    CatalogAlbumInput {
-        provider: provider.to_string(),
-        album_id: item.id.to_string(),
-        title: item.name,
-        circle: circle.clone(),
-        circle_aliases,
-        album_artist: item.artist_string.or(circle),
-        catalog_number: item.catalog_number.filter(|s| !s.trim().is_empty()),
-        event_name: item
-            .release_event
-            .and_then(|e| e.name)
-            .filter(|s| !s.is_empty()),
-        release_date,
-        cover_url,
-        source_url: Some(format!("{base}/Al/{}", item.id)),
-        tracks,
-    }
 }
 
 /// Sync Bangumi `type=3` (Music) catalog:
@@ -751,26 +527,34 @@ fn sync_bangumi_rest(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
 
-            albums.push(CatalogAlbumInput {
+            let release = crate::bangumi::rest_release(item);
+            let album = CatalogAlbumInput {
                 provider: "bangumi".to_string(),
                 album_id: id.to_string(),
                 title,
                 circle: None,
                 circle_aliases: Vec::new(),
                 album_artist: None,
-                catalog_number: None,
+                catalog_number: release.catalog_number.clone(),
                 event_name: None,
                 release_date: date,
                 cover_url: cover,
                 source_url: Some(format!("https://bgm.tv/subject/{id}")),
                 tracks: Vec::new(),
-            });
+            };
+            albums.push((
+                album,
+                AlbumDetails {
+                    release,
+                    ..Default::default()
+                },
+            ));
         }
 
         let next_off = cur.next_offset + count;
         session_processed += count;
         update_speed_and_eta(&mut cur, run_start.elapsed(), session_processed, next_off);
-        cache.commit_albums_page(&mut cur, &albums, next_off)?;
+        cache.commit_detailed_albums_page(&mut cur, &albums, next_off)?;
 
         pages += 1;
         if let Some(tot) = cur.total_count {
@@ -797,10 +581,6 @@ pub(crate) fn sync_bangumi_official_archive(
     let mut subj_cur = load_or_init_cursor(cache, subj_key, "bangumi", "archive_subjects")?;
     let mut ep_cur = load_or_init_cursor(cache, ep_key, "bangumi", "archive_episodes")?;
 
-    if subj_cur.status == "completed" && ep_cur.status == "completed" {
-        return Ok(());
-    }
-
     let data_dir = opts
         .cache_db
         .parent()
@@ -808,6 +588,15 @@ pub(crate) fn sync_bangumi_official_archive(
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(data_dir)?;
     let zip_path = data_dir.join("bangumi_archive_latest.zip");
+
+    if subj_cur.status == "completed" && ep_cur.status == "completed" {
+        // A prior run may have finished both base cursors but stopped
+        // while writing the independent credit backfill.
+        if zip_path.is_file() {
+            crate::bangumi::backfill_bangumi(cache, &zip_path)?;
+        }
+        return Ok(());
+    }
 
     if !is_valid_zip(&zip_path) {
         subj_cur.status = "downloading_archive".to_string();
@@ -842,6 +631,7 @@ pub(crate) fn sync_bangumi_official_archive(
         ingest_bangumi_episodes_from_zip(&zip_path, cache, &mut ep_cur, &music_ids)?;
     }
 
+    crate::bangumi::backfill_bangumi(cache, &zip_path)?;
     Ok(())
 }
 
@@ -1066,7 +856,7 @@ fn ingest_bangumi_episodes_from_zip(
                 track_number: trk_no,
                 title,
                 artist: None,
-                duration_seconds: parse_duration_str(&ep.duration),
+                duration_seconds: crate::bangumi::duration_seconds(&ep.duration),
                 song_id: None,
                 original_song_id: None,
                 original_title: None,
@@ -1119,7 +909,7 @@ fn parse_wiki_infobox(
             continue;
         }
         match key {
-            "厂牌" | "サークル" | "社团" | "录音" if circle.is_none() => {
+            "サークル" | "社团" | "Circle" if circle.is_none() => {
                 circle = Some(val.to_string());
             }
             "艺术家" | "歌手" if artist.is_none() => {
@@ -1135,24 +925,6 @@ fn parse_wiki_infobox(
         }
     }
     (circle, artist, catno, date)
-}
-
-fn parse_duration_str(s: &str) -> Option<u32> {
-    let parts: Vec<&str> = s.trim().split(':').collect();
-    match parts.len() {
-        2 => {
-            let m: u32 = parts[0].parse().ok()?;
-            let sec: u32 = parts[1].parse().ok()?;
-            Some(m * 60 + sec)
-        }
-        3 => {
-            let h: u32 = parts[0].parse().ok()?;
-            let m: u32 = parts[1].parse().ok()?;
-            let sec: u32 = parts[2].parse().ok()?;
-            Some(h * 3600 + m * 60 + sec)
-        }
-        _ => None,
-    }
 }
 
 fn fetch_with_retry_once(http: &Client, url: &str, bearer: Option<&str>) -> Result<String> {

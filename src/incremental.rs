@@ -1,13 +1,13 @@
-use crate::cache::{CatalogSongInput, MetadataCache, SyncCursorRecord};
+use crate::cache::{MetadataCache, SyncCursorRecord};
 use crate::models::ProviderKind;
 use crate::providers::{url_encode_component, DEFAULT_USER_AGENT};
 use crate::sync::{
-    convert_voca_album_entry, download_resumable_with_curl, fetch_with_retry, is_valid_zip,
-    load_or_init_cursor, run_full_catalog_sync, sleep_ms, split_csv_names,
-    sync_bangumi_official_archive, SyncOptions, VocaAlbumEntry, VocaArtistEntry, VocaPagedResponse,
-    VocaSongEntry,
+    convert_voca_album_entry, convert_voca_song_entry, download_resumable_with_curl,
+    fetch_with_retry, is_valid_zip, load_or_init_cursor, run_full_catalog_sync, sleep_ms,
+    split_csv_names, sync_bangumi_official_archive, voca_song_details, SyncOptions, VocaAlbumEntry,
+    VocaArtistEntry, VocaPagedResponse, VocaSongEntry, ALBUM_FIELDS, ARTIST_FIELDS,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::Value;
@@ -80,7 +80,7 @@ pub fn run_incremental_catalog_sync(opts: &SyncOptions) -> Result<()> {
                     &cache,
                     "vocadb",
                     &opts.endpoints.vocadb_base,
-                    false,
+                    true,
                     opts,
                 ) {
                     eprintln!("[WARN] vocadb:incremental failed: {e}");
@@ -199,9 +199,9 @@ fn sweep_new_artists(
         let url = format!(
             concat!(
                 "{}/api/artists?start={}&maxResults={}&sort=AdditionDate",
-                "&getTotalCount=true&artistTypes=Circle,Label&fields=AdditionalNames",
+                "&getTotalCount=true&artistTypes=Circle,Label&fields={}",
             ),
-            base, start, batch_size
+            base, start, batch_size, ARTIST_FIELDS
         );
         let body = fetch_with_retry(http, &url, None)?;
         let page: VocaPagedResponse<VocaArtistEntry> = serde_json::from_str(&body)?;
@@ -214,17 +214,25 @@ fn sweep_new_artists(
 
         let page_len = page.items.len() as u64;
         let mut hit_existing = false;
+        let profiles: Vec<_> = page
+            .items
+            .iter()
+            .map(|artist| artist.profile(base))
+            .collect();
         for art in page.items {
             let id_str = art.id.to_string();
-            if cache.has_circle_source_id(provider, &id_str)? {
+            if cache.has_artist_profile(provider, &id_str)? {
                 hit_existing = true;
-                continue;
+            } else {
+                seen.insert(art.id);
+                added += 1;
             }
-            let aliases = split_csv_names(art.additional_names.as_deref());
-            cache.register_circle_aliases(&art.name, &aliases, provider, Some(&id_str))?;
-            seen.insert(art.id);
-            added += 1;
+            if art.is_circle() {
+                let aliases = split_csv_names(art.additional_names.as_deref());
+                cache.register_circle_aliases(&art.name, &aliases, provider, Some(&id_str))?;
+            }
         }
+        cache.upsert_artist_profiles(provider, &profiles)?;
 
         if hit_existing || page_len < batch_size {
             break;
@@ -278,9 +286,9 @@ fn sweep_new_original_songs(
                 hit_existing = true;
                 continue;
             }
-            let input = convert_voca_song_entry(provider, base, s);
-            cache.upsert_catalog_song_and_backfill(&input)?;
-            seen.insert(input.song_id.parse().unwrap_or(0));
+            seen.insert(s.id);
+            let (input, details) = convert_voca_song_entry(provider, base, s);
+            cache.upsert_detailed_song(&input, &details)?;
             added += 1;
         }
 
@@ -315,9 +323,9 @@ fn sweep_new_albums(
         let url = format!(
             concat!(
                 "{}/api/albums?start={}&maxResults={}&sort=AdditionDate&getTotalCount=true",
-                "&fields=Artists,Tracks,Names,MainPicture,ReleaseEvent&songFields=Artists",
+                "&fields={}",
             ),
-            base, start, batch_size
+            base, start, batch_size, ALBUM_FIELDS
         );
         let body = fetch_with_retry(http, &url, None)?;
         let page: VocaPagedResponse<VocaAlbumEntry> = serde_json::from_str(&body)?;
@@ -344,7 +352,7 @@ fn sweep_new_albums(
 
         if !new_batch.is_empty() {
             added += new_batch.len() as u64;
-            cache.upsert_catalog_albums_batch(&new_batch)?;
+            cache.upsert_detailed_albums_batch(&new_batch)?;
         }
 
         if hit_existing || page_len < batch_size {
@@ -430,13 +438,13 @@ fn replay_activity_edits(
                 "Album" if !skip_albums.contains(&ent.id) && seen_alb.insert(ent.id) => {
                     edited_albums.push(ent.id);
                 }
-                "Song"
-                    if include_original_songs
-                        && ent.song_type.as_deref() == Some("Original")
-                        && !skip_songs.contains(&ent.id)
-                        && seen_sng.insert(ent.id) =>
-                {
-                    edited_songs.push(ent.id);
+                "Song" if !skip_songs.contains(&ent.id) && seen_sng.insert(ent.id) => {
+                    let original = ent.song_type.as_deref() == Some("Original");
+                    if (include_original_songs && original)
+                        || cache.has_song_tracks(provider, &ent.id.to_string())?
+                    {
+                        edited_songs.push((ent.id, original));
+                    }
                 }
                 "Artist" if !skip_artists.contains(&ent.id) && seen_art.insert(ent.id) => {
                     edited_artists.push(ent.id);
@@ -454,61 +462,68 @@ fn replay_activity_edits(
 
     let mut refreshed = 0u64;
 
+    // Advance the watermark only after every detail has been validated
+    // and committed. Failed pages can then be replayed safely.
     for art_id in edited_artists {
-        let url = format!("{base}/api/artists/{art_id}?fields=AdditionalNames");
-        if let Ok(raw) = fetch_with_retry(http, &url, None) {
-            if let Ok(art) = serde_json::from_str::<VocaArtistEntry>(&raw) {
-                let is_circle = art
-                    .artist_type
-                    .as_deref()
-                    .map(|t| matches!(t, "Circle" | "Label"))
-                    .unwrap_or(false);
-                if is_circle {
-                    let aliases = split_csv_names(art.additional_names.as_deref());
-                    cache.register_circle_aliases(
-                        &art.name,
-                        &aliases,
-                        provider,
-                        Some(&art.id.to_string()),
-                    )?;
-                    refreshed += 1;
-                }
-            }
+        let url = format!("{base}/api/artists/{art_id}?fields={ARTIST_FIELDS}");
+        let raw = fetch_with_retry(http, &url, None)?;
+        let artist: VocaArtistEntry = serde_json::from_str(&raw)?;
+        ensure!(
+            artist.id == art_id,
+            "{provider} returned a different artist for {art_id}"
+        );
+        cache.upsert_artist_profiles(provider, &[artist.profile(base)])?;
+        if artist.is_circle() {
+            let aliases = split_csv_names(artist.additional_names.as_deref());
+            cache.register_circle_aliases(
+                &artist.name,
+                &aliases,
+                provider,
+                Some(&artist.id.to_string()),
+            )?;
         }
+        refreshed += 1;
         sleep_ms(opts.page_delay_ms);
     }
 
-    for song_id in edited_songs {
+    for (song_id, original) in edited_songs {
         let url = format!("{base}/api/songs/{song_id}?fields=Albums,Artists,Names");
-        if let Ok(raw) = fetch_with_retry(http, &url, None) {
-            if let Ok(song) = serde_json::from_str::<VocaSongEntry>(&raw) {
-                let input = convert_voca_song_entry(provider, base, song);
-                cache.upsert_catalog_song_and_backfill(&input)?;
-                refreshed += 1;
-            }
+        let raw = fetch_with_retry(http, &url, None)?;
+        let song: VocaSongEntry = serde_json::from_str(&raw)?;
+        ensure!(
+            song.id == song_id,
+            "{provider} returned a different song for {song_id}"
+        );
+        if include_original_songs
+            && song
+                .song_type
+                .as_deref()
+                .map_or(original, |kind| kind == "Original")
+        {
+            let (input, details) = convert_voca_song_entry(provider, base, song);
+            cache.upsert_detailed_song(&input, &details)?;
+        } else {
+            cache.update_song_tracks(provider, &voca_song_details(base, &song))?;
         }
+        refreshed += 1;
         sleep_ms(opts.page_delay_ms);
     }
 
     let mut refreshed_albums = Vec::new();
     for alb_id in edited_albums {
-        let url = format!(
-            concat!(
-                "{}/api/albums/{}",
-                "?fields=Artists,Tracks,Names,MainPicture,ReleaseEvent&songFields=Artists",
-            ),
-            base, alb_id
+        let url = format!("{base}/api/albums/{alb_id}?fields={ALBUM_FIELDS}");
+        let raw = fetch_with_retry(http, &url, None)?;
+        let album: VocaAlbumEntry = serde_json::from_str(&raw)?;
+        ensure!(
+            album.id == alb_id,
+            "{provider} returned a different album for {alb_id}"
         );
-        if let Ok(raw) = fetch_with_retry(http, &url, None) {
-            if let Ok(alb) = serde_json::from_str::<VocaAlbumEntry>(&raw) {
-                refreshed_albums.push(convert_voca_album_entry(provider, base, alb));
-                refreshed += 1;
-            }
-        }
+        refreshed_albums.push(convert_voca_album_entry(provider, base, album));
+        refreshed += 1;
         sleep_ms(opts.page_delay_ms);
     }
     if !refreshed_albums.is_empty() {
-        cache.upsert_catalog_albums_batch(&refreshed_albums)?;
+        cache.upsert_detailed_albums_batch(&refreshed_albums)?;
     }
 
     if let Some(newest) = newest_seen_raw {
@@ -640,41 +655,6 @@ fn discover_latest_bangumi_asset(http: &Client) -> Result<(String, u64)> {
     ))
 }
 
-fn convert_voca_song_entry(provider: &str, base: &str, s: VocaSongEntry) -> CatalogSongInput {
-    let sid = s.id;
-    let title = s
-        .default_name
-        .or(s.name)
-        .unwrap_or_else(|| format!("Song #{sid}"));
-    let source_work = s
-        .albums
-        .iter()
-        .find(|a| {
-            a.disc_type
-                .as_deref()
-                .map(|dt| matches!(dt, "Album" | "OriginalAlbum" | "VideoGame" | "Game"))
-                .unwrap_or(false)
-        })
-        .or_else(|| s.albums.first())
-        .map(|a| a.name.clone());
-
-    CatalogSongInput {
-        provider: provider.to_string(),
-        song_id: sid.to_string(),
-        title,
-        artist: s.artist_string.filter(|v| !v.is_empty()),
-        song_type: s.song_type,
-        original_song_id: s
-            .original_version_id
-            .filter(|&v| v > 0)
-            .map(|v| v.to_string()),
-        source_work,
-        length_seconds: s.length_seconds.filter(|&v| v > 0),
-        publish_date: s.publish_date.map(|d| d.chars().take(10).collect()),
-        source_url: Some(format!("{base}/S/{sid}")),
-    }
-}
-
 fn refresh_base_cursor_totals(
     cache: &MetadataCache,
     task_key: &str,
@@ -682,6 +662,10 @@ fn refresh_base_cursor_totals(
     added: u64,
 ) -> Result<()> {
     if let Some(mut cur) = cache.get_sync_cursor(task_key)? {
+        // Newest-first results cannot advance an unfinished full scan.
+        if cur.status != "completed" {
+            return Ok(());
+        }
         cur.total_count = Some(latest_total.max(cur.next_offset + added));
         cur.next_offset = cur.total_count.unwrap_or(cur.next_offset);
         cur.inserted_items += added;

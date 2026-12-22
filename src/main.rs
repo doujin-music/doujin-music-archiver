@@ -1,13 +1,17 @@
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
+use doujin_music_archiver::bangumi::backfill_bangumi;
 use doujin_music_archiver::cache::MetadataCache;
 use doujin_music_archiver::executor::{
     apply_archive_plan, verify_ffmpeg_available, ExecuteOptions,
 };
 use doujin_music_archiver::incremental::run_incremental_catalog_sync;
+use doujin_music_archiver::lyric_sync::sync_lyrics;
+use doujin_music_archiver::lyrics::import_lyrics;
 use doujin_music_archiver::models::{ArchivePlan, OutputAudioFormat, ProviderKind};
 use doujin_music_archiver::planner::{build_archive_plan, PlanOptions};
 use doujin_music_archiver::providers::{ProviderClient, ProviderEndpoints};
+use doujin_music_archiver::releases::{match_release, sync_releases, ReleaseSync};
 use doujin_music_archiver::server::{run_web_server, ServerConfig};
 use doujin_music_archiver::sync::{run_full_catalog_sync, SyncOptions};
 use doujin_music_archiver::vocadb_import::import_vocadb_bundle;
@@ -180,6 +184,79 @@ enum Commands {
         incremental: bool,
     },
 
+    /// Enrich an existing catalog offline, without changing sync cursors
+    Backfill {
+        /// Reparse subjects, people, credits and episodes from a Bangumi Archive ZIP
+        #[arg(long)]
+        bangumi_archive: Option<PathBuf>,
+
+        /// Reuse cached VocaDB-family responses, including expired entries
+        #[arg(long)]
+        http_cache: bool,
+
+        /// Directory containing the sharded data_enrichment album cache
+        #[arg(long)]
+        details_dir: Option<PathBuf>,
+
+        /// Finish rebuilding pending search documents before returning
+        #[arg(long)]
+        index: bool,
+    },
+
+    /// Import attributed text, translations and synchronized LRC from UTF-8 JSONL
+    ImportLyrics {
+        #[arg(short, long)]
+        input: PathBuf,
+    },
+
+    /// Enrich existing albums with edition, barcode and shop candidates
+    SyncReleases {
+        /// Read a Bangumi Archive without fetching anything over the network
+        #[arg(long, conflicts_with_all = ["provider", "album_id", "cache_dir", "pages"])]
+        bangumi_archive: Option<PathBuf>,
+        /// touhoudb, vocadb or utaitedb
+        #[arg(long, required_unless_present = "bangumi_archive")]
+        provider: Option<ProviderKind>,
+        /// Restrict to one linked album, independent of the page checkpoint
+        #[arg(long, conflicts_with = "pages", value_parser = clap::value_parser!(u64).range(1..))]
+        album_id: Option<u64>,
+        /// Number of upstream album pages in this batch
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=100))]
+        pages: u32,
+        /// Reuse public JSON snapshots between machines
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Read snapshots only, never contact the upstream site
+        #[arg(long, requires = "cache_dir")]
+        offline: bool,
+    },
+
+    /// Fetch lyrics for linked songs from one VocaDB-family provider
+    SyncLyrics {
+        #[arg(long)]
+        provider: ProviderKind,
+        /// Refresh a specific linked song, even if previously checked
+        #[arg(long, conflicts_with = "limit", value_parser = clap::value_parser!(u64).range(1..))]
+        song_id: Option<u64>,
+        /// Maximum number of distinct songs in one batch
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+
+    /// Check a physical product, or extract shop candidates from an album website
+    MatchRelease {
+        #[arg(long)]
+        provider: ProviderKind,
+        #[arg(long)]
+        album_id: String,
+        /// Store product URL or original HTTPS album website URL
+        #[arg(long)]
+        url: String,
+        /// Local HTML snapshot (required for arbitrary circle websites)
+        #[arg(long)]
+        html: Option<PathBuf>,
+    },
+
     /// Import an offline VocaDB bundle (`.jsonl` or `.jsonl.gz`) and backfill track lineages
     ImportVocadb {
         /// Path to `.jsonl` or `.jsonl.gz` VocaDB bundle
@@ -207,6 +284,19 @@ enum CacheCommands {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Commands::Backfill { .. }
+            | Commands::ImportLyrics { .. }
+            | Commands::SyncLyrics { .. }
+            | Commands::SyncReleases { .. }
+            | Commands::MatchRelease { .. }
+    ) {
+        ensure!(
+            cli.cache_db.is_file(),
+            "catalog enrichment requires an existing --cache-db"
+        );
+    }
     let cache = MetadataCache::open(&cli.cache_db)?;
     let endpoints = ProviderEndpoints {
         touhoudb_base: cli.touhoudb_url,
@@ -399,6 +489,88 @@ fn main() -> Result<()> {
             );
         }
 
+        Commands::Backfill {
+            bangumi_archive,
+            http_cache,
+            details_dir,
+            index,
+        } => {
+            if let Some(archive) = bangumi_archive {
+                let count = backfill_bangumi(&cache, &archive)?;
+                println!("Bangumi albums updated this run: {count}");
+            }
+            if http_cache {
+                let count = cache.backfill_http(&endpoints)?;
+                println!("HTTP responses replayed: {count}");
+            }
+            if let Some(root) = details_dir {
+                let report = cache.backfill_details(&root, &endpoints)?;
+                println!(
+                    "Album details applied: {}, unchanged: {}, missing: {}, unmatched: {}",
+                    report.applied, report.unchanged, report.missing, report.mismatched
+                );
+            }
+            let durations = cache.backfill_song_durations()?;
+            println!("Missing durations filled from catalog songs: {durations}");
+            if index {
+                cache.refresh_search_index()?;
+                println!("Search index up to date.");
+            }
+        }
+
+        Commands::SyncReleases {
+            bangumi_archive,
+            provider,
+            album_id,
+            pages,
+            cache_dir,
+            offline,
+        } => {
+            if let Some(archive) = bangumi_archive {
+                let changed =
+                    doujin_music_archiver::bangumi::backfill_bangumi_releases(&cache, &archive)?;
+                println!("Bangumi release import: {changed}");
+            } else {
+                let provider = provider.context("missing --provider")?;
+                let options = ReleaseSync {
+                    provider,
+                    album_id,
+                    pages,
+                    cache_dir,
+                    offline,
+                };
+                let report = sync_releases(&cache, &endpoints, &options)?;
+                println!(
+                    "{provider}: {} checked, {} placeholders skipped, {} rows changed, next offset {:?}",
+                    report.checked, report.skipped, report.changed, report.next_offset
+                );
+            }
+        }
+        Commands::MatchRelease {
+            provider,
+            album_id,
+            url,
+            html,
+        } => {
+            let changed =
+                match_release(&cache, provider.as_str(), &album_id, &url, html.as_deref())?;
+            println!("Release and shop records changed: {changed}");
+        }
+        Commands::ImportLyrics { input } => {
+            let changed = import_lyrics(&cache, &input)?;
+            println!("Track lyric versions changed: {changed}");
+        }
+        Commands::SyncLyrics {
+            provider,
+            song_id,
+            limit,
+        } => {
+            let report = sync_lyrics(&cache, &endpoints, provider, song_id, limit)?;
+            println!(
+                "{provider} songs checked: {}, unavailable: {}, track lyric versions changed: {}",
+                report.checked, report.unavailable, report.changed
+            );
+        }
         Commands::ImportVocadb { input } => {
             let rep = import_vocadb_bundle(&cache, &input)?;
             let sum = cache.catalog_summary()?;

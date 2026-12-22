@@ -57,10 +57,28 @@ struct VocaPicture {
 struct VocaArtistForAlbum {
     #[serde(default)]
     categories: String,
+    roles: Option<String>,
+    effective_roles: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     artist: Option<VocaArtistInner>,
+}
+
+impl VocaArtistForAlbum {
+    fn is_circle(&self) -> bool {
+        match self.artist.as_ref().and_then(|a| a.artist_type.as_deref()) {
+            Some("Circle") => return true,
+            Some("Label") => return false,
+            _ => {}
+        }
+        // The upstream category also groups publishers and distributors.
+        let roles = self.effective_roles.as_deref().or(self.roles.as_deref());
+        let roles = roles
+            .filter(|r| *r != "Default")
+            .unwrap_or(&self.categories);
+        roles.split(',').any(|role| role.trim() == "Circle")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,33 +200,27 @@ fn convert_voca_album(
     let mut circle_source_id: Option<String> = None;
 
     for a in &album.artists {
-        let is_circle_or_label = a.categories.contains("Circle")
-            || a.categories.contains("Label")
-            || a.artist
-                .as_ref()
-                .and_then(|inner| inner.artist_type.as_deref())
-                .map(|t| matches!(t, "Circle" | "Label"))
-                .unwrap_or(false);
-
-        if is_circle_or_label {
-            if let Some(inner) = &a.artist {
-                if circle_name.is_none() {
-                    circle_name = Some(inner.name.clone());
-                    circle_source_id = inner.id.map(|v| v.to_string());
-                } else {
-                    circle_aliases.push(inner.name.clone());
-                }
-                if let Some(extra) = &inner.additional_names {
-                    for part in extra.split(',') {
-                        let trimmed = part.trim();
-                        if !trimmed.is_empty() {
-                            circle_aliases.push(trimmed.to_string());
-                        }
-                    }
-                }
-            } else if circle_name.is_none() {
-                circle_name = a.name.clone();
+        if !a.is_circle() {
+            continue;
+        }
+        if let Some(inner) = &a.artist {
+            circle_name = Some(inner.name.clone());
+            circle_source_id = inner.id.map(|v| v.to_string());
+            if let Some(extra) = &inner.additional_names {
+                circle_aliases.extend(
+                    extra
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_owned),
+                );
             }
+        } else {
+            circle_name = a.name.clone();
+        }
+        // Distinct contributors on the same album are not aliases.
+        if circle_name.is_some() {
+            break;
         }
     }
 

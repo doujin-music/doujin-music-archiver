@@ -398,3 +398,214 @@ fn catalog_http_search_returns_track_evidence_and_validates_input() -> anyhow::R
     }
     Ok(())
 }
+
+#[test]
+fn catalog_http_filters_credits_and_preserves_legacy_track_fields() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    let path = tmp.path().join("cache.db");
+    seed_offline_catalog(&MetadataCache::open(&path)?);
+    let conn = rusqlite::Connection::open(&path)?;
+    conn.execute_batch(
+        "INSERT INTO catalog_track_credits (
+             provider, album_id, disc_number, track_number, credited_name, role, sort_order, source
+         ) VALUES ('touhoudb', '82', 1, 2, 'Haruka', 'lyricist', 0, 'song'),
+                  ('touhoudb', '82', 1, 2, 'nomico', 'vocalist', 1, 'song')",
+    )?;
+    let server = start_test_server(tmp.path());
+    let url = format!("{}/api/catalog", server.base);
+    for (role, count) in [("lyricist", 1), ("vocalist", 0)] {
+        let body: serde_json::Value = server
+            .http
+            .get(&url)
+            .query(&[("artist", "Haruka"), ("role", role)])
+            .send()?
+            .error_for_status()?
+            .json()?;
+        assert_eq!(body["total"], count);
+    }
+    let invalid = server.http.get(&url).query(&[("role", "a\0b")]).send()?;
+    assert_eq!(invalid.status().as_u16(), 400);
+    let tracks: serde_json::Value = server
+        .http
+        .get(format!("{url}/tracks?provider=touhoudb&album_id=82"))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(tracks[0]["credits"], serde_json::json!([]));
+    assert_eq!(tracks[1]["artist"], "Masayoshi Minoshima feat. nomico");
+    assert_eq!(tracks[1]["original_artist"], "ZUN");
+    assert_eq!(tracks[1]["credits"][0]["name"], "Haruka");
+    assert_eq!(tracks[1]["credits"][1]["role"], "vocalist");
+    Ok(())
+}
+
+#[test]
+fn artist_and_lyrics_endpoints_validate_keys_and_keep_track_lists_small() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    let path = tmp.path().join("cache.db");
+    seed_offline_catalog(&MetadataCache::open(&path)?);
+    rusqlite::Connection::open(&path)?.execute_batch(
+        "INSERT INTO catalog_artists(provider,artist_id,name) VALUES ('touhoudb','73','Singer');
+         INSERT INTO catalog_track_credits(
+           provider,album_id,disc_number,track_number,artist_id,credited_name,role,sort_order,source
+         ) VALUES ('touhoudb','82',1,2,'73','Alias','vocalist',0,'test');
+         INSERT INTO catalog_lyrics VALUES (
+           'touhoudb','82',1,2,'ja','timeline','test','[00:01.05]First'
+         );",
+    )?;
+    let server = start_test_server(tmp.path());
+    let get = |query: &str| {
+        server
+            .http
+            .get(format!("{}/api/catalog/{query}", server.base))
+            .send()
+    };
+    let artist: serde_json::Value = get("artist?provider=touhoudb&artist_id=73&role=vocalist")?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(artist["artist"]["name"], "Singer");
+    assert_eq!(artist["roles"][0]["album_count"], 1);
+    assert_eq!(artist["items"][0]["album_id"], "82");
+    assert_eq!(get("artist?provider=vocadb&artist_id=73")?.status(), 404);
+    let tracks: serde_json::Value = get("tracks?provider=touhoudb&album_id=82")?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(tracks[0]["has_lyrics"], false);
+    assert_eq!(tracks[1]["has_lyrics"], true);
+    assert!(tracks[1].get("lyrics").is_none());
+    let query = "lyrics?provider=touhoudb&album_id=82&disc_number=1&track_number=";
+    let lyrics: serde_json::Value = get(&format!("{query}2"))?.error_for_status()?.json()?;
+    assert_eq!(lyrics[0]["lines"][0]["time_ms"], 1050);
+    let empty: serde_json::Value = get(&format!("{query}1"))?.error_for_status()?.json()?;
+    assert_eq!(empty, serde_json::json!([]));
+    for invalid in [
+        "artist?provider=touhoudb",
+        "artist?provider=touhoudb&artist_id=%00",
+        "artist?provider=touhoudb&artist_id=73&limit=201",
+        "artist?provider=touhoudb&artist_id=73&offset=-1",
+        "lyrics?provider=touhoudb&album_id=82&disc_number=0&track_number=1",
+        "lyrics?provider=touhoudb&album_id=82&disc_number=1",
+        "lyrics?provider=touhoudb&album_id=82&disc_number=1&track_number=4294967296",
+    ] {
+        assert_eq!(get(invalid)?.status(), 400, "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
+fn release_sort_precedes_paging_for_library_search_and_artist_works() -> anyhow::Result<()> {
+    let temp = TempDir::new()?;
+    let path = temp.path().join("cache.db");
+    MetadataCache::open(&path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(
+        "INSERT INTO catalog_albums(provider, album_id, title, release_date, updated_at) VALUES
+            ('vocadb','a','Blue','2024-02-29',2),
+            ('vocadb','b','Blue duet','2024-02',4),
+            ('vocadb','c','Blue concert','2024',5),
+            ('vocadb','d','Blue reprise','2024-02-29',2),
+            ('vocadb','e','Blue demo','C83',9),
+            ('vocadb','f','Blue clip',NULL,8),
+            ('vocadb','g','Blue mix','2023-02-29',7),
+            ('vocadb','h','Blue band','2023-13',6),
+            ('touhoudb','a','Other','2025-01-01',1);
+         INSERT INTO catalog_artists(provider, artist_id, name) VALUES ('vocadb','73','Singer');
+         INSERT INTO catalog_album_credits(
+           provider, album_id, artist_id, credited_name, role, sort_order, source
+         ) SELECT provider, album_id, '73', 'Singer', 'vocalist', 0, 'test'
+           FROM catalog_albums WHERE provider='vocadb';",
+    )?;
+    let server = start_test_server(temp.path());
+    let get = |path: &str| {
+        server
+            .http
+            .get(format!("{}/api/catalog{path}", server.base))
+            .send()
+    };
+    let page = |path: &str| -> anyhow::Result<serde_json::Value> {
+        Ok(get(path)?.error_for_status()?.json()?)
+    };
+    assert_eq!(page("?limit=1")?["items"][0]["album_id"], "e");
+    assert_eq!(page("?q=Blue")?["items"][0]["album_id"], "a");
+    assert_eq!(
+        page("?sort=release_desc")?["items"][0]["provider"],
+        "touhoudb"
+    );
+    let artist = "/artist?provider=vocadb&artist_id=73";
+    assert_eq!(page(artist)?["items"][0]["album_id"], "d");
+    for route in [
+        "?provider=vocadb",
+        "?q=Blue&artist=Singer&role=vocalist",
+        "?q=Bl",
+        "/artist?provider=vocadb&artist_id=73&role=vocalist",
+    ] {
+        for (sort, expected) in [
+            ("release_desc", ["d", "a", "b", "c", "e", "f", "g", "h"]),
+            ("release_asc", ["c", "b", "d", "a", "e", "f", "g", "h"]),
+        ] {
+            let mut ids = Vec::new();
+            for offset in [0, 3, 6] {
+                let result = page(&format!("{route}&limit=3&offset={offset}&sort={sort}"))?;
+                assert_eq!(result["total"], 8);
+                for item in result["items"].as_array().unwrap() {
+                    if route.starts_with("?q") {
+                        assert!(item["search_match"].is_object());
+                    }
+                    ids.push(item["album_id"].as_str().unwrap().to_owned());
+                }
+            }
+            assert_eq!(ids, expected, "{route} {sort}");
+        }
+    }
+    for route in ["?provider=vocadb", artist] {
+        assert_eq!(get(&format!("{route}&sort=invalid"))?.status(), 400);
+    }
+    db.execute(
+        "UPDATE catalog_albums SET release_date='1999' WHERE album_id='e'",
+        [],
+    )?;
+    assert_eq!(
+        page("?q=Blue&sort=release_asc")?["items"][0]["album_id"],
+        "e"
+    );
+    assert_eq!(
+        page(&format!("{artist}&sort=release_asc"))?["items"][0]["album_id"],
+        "e"
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_http_releases_keep_searches_separate_and_validate_album() -> anyhow::Result<()> {
+    let tmp = TempDir::new()?;
+    seed_offline_catalog(&MetadataCache::open(&tmp.path().join("cache.db"))?);
+    let server = start_test_server(tmp.path());
+    let url = format!("{}/api/catalog/releases", server.base);
+    let response = server
+        .http
+        .get(&url)
+        .query(&[("provider", "touhoudb"), ("album_id", "82")])
+        .send()?;
+    let body: serde_json::Value = response.error_for_status()?.json()?;
+    assert_eq!(body["releases"], serde_json::json!([]));
+    let searches = body["search_links"].as_array().unwrap();
+    assert_eq!(searches.len(), 3);
+    assert!(searches
+        .iter()
+        .all(|s| s["url"].as_str().unwrap().contains("ARCD0018")));
+    for (query, status) in [
+        ("provider=touhoudb", 400),
+        ("provider=touhoudb&album_id=unknown", 404),
+    ] {
+        assert_eq!(
+            server
+                .http
+                .get(format!("{url}?{query}"))
+                .send()?
+                .status()
+                .as_u16(),
+            status
+        );
+    }
+    Ok(())
+}

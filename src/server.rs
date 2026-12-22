@@ -1,6 +1,7 @@
+mod catalog_detail;
 mod streaming;
 
-use crate::cache::{CatalogAlbumFilters, MetadataCache};
+use crate::cache::{AlbumPageRequest, AlbumSort, CatalogAlbumFilters, MetadataCache};
 use crate::executor::{apply_archive_plan, ExecuteOptions};
 use crate::incremental::run_incremental_catalog_sync;
 use crate::models::{ApplyReport, ArchivePlan, CoverAction, OutputAudioFormat, ProviderKind};
@@ -21,6 +22,15 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_SEARCH_CHARS: usize = 512;
+
+fn album_sort(query: &HashMap<String, String>) -> Result<AlbumSort, &'static str> {
+    match query.get("sort").map(String::as_str) {
+        None | Some("") => Ok(AlbumSort::Default),
+        Some("release_asc") => Ok(AlbumSort::ReleaseAsc),
+        Some("release_desc") => Ok(AlbumSort::ReleaseDesc),
+        Some(_) => Err("sort 仅支持 release_asc 或 release_desc"),
+    }
+}
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -549,13 +559,18 @@ fn handle_connection(
             )?;
         }
         ("GET", "/api/catalog") => {
+            let sort = match album_sort(&query) {
+                Ok(sort) => sort,
+                Err(message) => return write_json_error(&mut stream, 400, message),
+            };
             let filters = CatalogAlbumFilters {
                 provider: query.get("provider").map(String::as_str),
                 keyword: query.get("q").map(String::as_str),
                 circle: query.get("circle").map(String::as_str),
                 artist: query.get("artist").map(String::as_str),
             };
-            if [filters.keyword, filters.circle, filters.artist]
+            let role = query.get("role").map(String::as_str);
+            if [filters.keyword, filters.circle, filters.artist, role]
                 .into_iter()
                 .flatten()
                 .any(|s| s.contains('\0') || s.chars().count() > MAX_SEARCH_CHARS)
@@ -574,9 +589,17 @@ fn handle_connection(
                 .get("offset")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
-            let (total, items) = match MetadataCache::open(&cfg.cache_db)
-                .and_then(|cache| cache.query_filtered_catalog_albums(filters, limit, offset))
-            {
+            let (total, items) = match MetadataCache::open(&cfg.cache_db).and_then(|cache| {
+                cache.catalog_page(
+                    filters,
+                    role,
+                    AlbumPageRequest {
+                        sort,
+                        limit,
+                        offset,
+                    },
+                )
+            }) {
                 Ok(page) => page,
                 Err(err) => {
                     return write_json_error(&mut stream, 500, &format!("曲库搜索失败，{err}"));
@@ -595,6 +618,15 @@ fn handle_connection(
                 "application/json; charset=utf-8",
                 payload.as_bytes(),
             )?;
+        }
+        ("GET", "/api/catalog/artist") => {
+            catalog_detail::artist(&mut stream, &cfg.cache_db, &query)?;
+        }
+        ("GET", "/api/catalog/lyrics") => {
+            catalog_detail::lyrics(&mut stream, &cfg.cache_db, &query)?;
+        }
+        ("GET", "/api/catalog/releases") => {
+            catalog_detail::releases(&mut stream, &cfg.cache_db, &query)?;
         }
         ("GET", "/api/catalog/tracks") => {
             let cache = MetadataCache::open(&cfg.cache_db)?;

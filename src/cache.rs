@@ -1,4 +1,12 @@
+pub mod artist;
+mod metadata;
 mod search;
+
+use metadata::load_album_credits;
+pub(crate) use metadata::write::save_progress;
+use metadata::write::{apply_album, apply_song, save_artist, WriteMode};
+pub(crate) use metadata::{AlbumDetails, AlbumPatch, ArtistProfile, CreditInput, TrackDetails};
+pub use metadata::{CatalogCredit, ReplayReport};
 
 use crate::models::{AlbumMetadata, OriginalTrackLineage, ProviderKind, TrackMetadata};
 use anyhow::{Context, Result};
@@ -85,6 +93,39 @@ pub struct CatalogAlbumFilters<'a> {
     pub artist: Option<&'a str>,
 }
 
+/// Release dates are optional. The default keeps the endpoint's own order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AlbumSort {
+    #[default]
+    Default,
+    ReleaseAsc,
+    ReleaseDesc,
+}
+
+impl AlbumSort {
+    // Only these fixed clauses can reach ORDER BY. Both queries alias
+    // catalog_albums as a and end with its unique provider/album key.
+    fn order_by(self) -> &'static str {
+        match self {
+            Self::Default => "a.updated_at DESC, a.album_id DESC, a.provider",
+            Self::ReleaseAsc => {
+                "a.release_key ASC NULLS LAST, a.updated_at DESC, a.album_id DESC, a.provider"
+            }
+            Self::ReleaseDesc => {
+                "a.release_key DESC NULLS LAST, a.updated_at DESC, a.album_id DESC, a.provider"
+            }
+        }
+    }
+}
+
+/// Apply the requested order to the entire result before taking a page.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AlbumPageRequest {
+    pub sort: AlbumSort,
+    pub limit: usize,
+    pub offset: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogAlbumRow {
     pub provider: String,
@@ -98,6 +139,17 @@ pub struct CatalogAlbumRow {
     pub cover_url: Option<String>,
     pub track_count: u32,
     pub source_url: Option<String>,
+    pub title_cn: Option<String>,
+    pub title_en: Option<String>,
+    pub description: Option<String>,
+    pub album_type: Option<String>,
+    pub disc_count: Option<u32>,
+    pub duration_seconds: Option<u32>,
+    pub duration_raw: Option<String>,
+    pub label: Option<String>,
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub credits: Vec<CatalogCredit>,
     /// Best match, omitted for unfiltered browsing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_match: Option<CatalogSearchMatch>,
@@ -114,6 +166,19 @@ pub struct CatalogTrackRow {
     pub original_artist: Option<String>,
     pub original_work: Option<String>,
     pub original_url: Option<String>,
+    pub title_cn: Option<String>,
+    pub title_en: Option<String>,
+    pub track_type: Option<String>,
+    pub description: Option<String>,
+    pub source_track_id: Option<String>,
+    pub duration_source: Option<String>,
+    pub source_url: Option<String>,
+    pub song_id: Option<String>,
+    pub original_song_id: Option<String>,
+    #[serde(default)]
+    pub has_lyrics: bool,
+    #[serde(default)]
+    pub credits: Vec<CatalogCredit>,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +227,7 @@ pub struct CatalogAlbumInput {
 }
 
 pub struct MetadataCache {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl MetadataCache {
@@ -191,6 +256,7 @@ impl MetadataCache {
     fn init_schema(&self) -> Result<()> {
         self.conn.execute_batch(
             "
+            PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
 
@@ -308,7 +374,7 @@ impl MetadataCache {
             );
             ",
         )?;
-        Ok(())
+        metadata::migrate(&self.conn)
     }
 
     pub fn get_http_json(&self, cache_key: &str) -> Result<Option<String>> {
@@ -710,28 +776,45 @@ impl MetadataCache {
         items: &[(String, Vec<String>, Option<String>)],
         next_offset: u64,
     ) -> Result<()> {
+        self.commit_artist_profiles_page(cursor, &[], items, next_offset)
+    }
+
+    pub(crate) fn commit_artist_profiles_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        artists: &[ArtistProfile],
+        items: &[(String, Vec<String>, Option<String>)],
+        next_offset: u64,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let now = unix_now();
-        let mut inserted = 0u64;
-        let mut dups = 0u64;
+        let ids: Vec<_> = artists.iter().map(|a| &a.artist_id).collect();
+        let mut inserted: u64 = tx.query_row(
+            "SELECT count(DISTINCT k.value) FROM json_each(?1) AS k
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM catalog_artists WHERE provider=?2 AND artist_id=k.value
+             )",
+            params![serde_json::to_string(&ids)?, cursor.provider],
+            |row| row.get(0),
+        )?;
+        let mut dups = u64::try_from(artists.len())? - inserted;
+        for artist in artists {
+            save_artist(&tx, &cursor.provider, artist)?;
+        }
 
         for (canonical, aliases, source_id) in items {
             let canon = canonical.trim();
             if canon.is_empty() {
                 continue;
             }
-            let norm_canon = normalize_circle_key(canon);
-            let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM circle_aliases WHERE alias_norm = ?1",
-                    params![norm_canon],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if exists.is_some() {
-                dups += 1;
-            } else {
-                inserted += 1;
+            if artists.is_empty() {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM circle_aliases WHERE alias_norm=?1)",
+                    params![normalize_circle_key(canon)],
+                    |row| row.get(0),
+                )?;
+                inserted += u64::from(!exists);
+                dups += u64::from(exists);
             }
 
             let mut all_raw: Vec<&str> = Vec::with_capacity(aliases.len() + 1);
@@ -781,12 +864,34 @@ impl MetadataCache {
         songs: &[CatalogSongInput],
         next_offset: u64,
     ) -> Result<()> {
+        self.write_songs_page(cursor, songs.iter().map(|entry| (entry, None)), next_offset)
+    }
+
+    pub(crate) fn commit_detailed_songs_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        songs: &[(CatalogSongInput, TrackDetails)],
+        next_offset: u64,
+    ) -> Result<()> {
+        self.write_songs_page(
+            cursor,
+            songs.iter().map(|(entry, details)| (entry, Some(details))),
+            next_offset,
+        )
+    }
+
+    fn write_songs_page<'a>(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        songs: impl Iterator<Item = (&'a CatalogSongInput, Option<&'a TrackDetails>)>,
+        next_offset: u64,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let now = unix_now();
         let mut inserted = 0u64;
         let mut dups = 0u64;
 
-        for s in songs {
+        for (s, details) in songs {
             let exists: Option<i64> = tx
                 .query_row(
                     "SELECT 1 FROM catalog_songs WHERE provider = ?1 AND song_id = ?2",
@@ -833,6 +938,9 @@ impl MetadataCache {
                     now,
                 ],
             )?;
+            if let Some(details) = details {
+                apply_song(&tx, &s.provider, details, WriteMode::Sync)?;
+            }
         }
 
         cursor.inserted_items += inserted;
@@ -852,12 +960,38 @@ impl MetadataCache {
         albums: &[CatalogAlbumInput],
         next_offset: u64,
     ) -> Result<()> {
+        self.write_albums_page(
+            cursor,
+            albums.iter().map(|entry| (entry, None)),
+            next_offset,
+        )
+    }
+
+    pub(crate) fn commit_detailed_albums_page(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        albums: &[(CatalogAlbumInput, AlbumDetails)],
+        next_offset: u64,
+    ) -> Result<()> {
+        self.write_albums_page(
+            cursor,
+            albums.iter().map(|(entry, details)| (entry, Some(details))),
+            next_offset,
+        )
+    }
+
+    fn write_albums_page<'a>(
+        &self,
+        cursor: &mut SyncCursorRecord,
+        albums: impl Iterator<Item = (&'a CatalogAlbumInput, Option<&'a AlbumDetails>)>,
+        next_offset: u64,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let now = unix_now();
         let mut inserted = 0u64;
         let mut dups = 0u64;
 
-        for alb in albums {
+        for (alb, details) in albums {
             let exists: Option<i64> = tx
                 .query_row(
                     "SELECT 1 FROM catalog_albums WHERE provider = ?1 AND album_id = ?2",
@@ -904,7 +1038,7 @@ impl MetadataCache {
                 }
             }
 
-            let trk_count = alb.tracks.len() as i64;
+            let trk_count = i64::try_from(alb.tracks.len())?;
             tx.execute(
                 "INSERT INTO catalog_albums (
                     provider, album_id, title, circle, album_artist, catalog_number,
@@ -976,7 +1110,9 @@ impl MetadataCache {
                     }
                 }
 
-                tx.execute(
+                // An omitted ID is a partial update. A different known
+                // ID is a replacement and cannot inherit the old audio.
+                tx.prepare_cached(
                     "INSERT INTO catalog_tracks (
                         provider, album_id, disc_number, track_number, title, artist,
                         duration_seconds, song_id, original_song_id,
@@ -985,41 +1121,45 @@ impl MetadataCache {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(provider, album_id, disc_number, track_number) DO UPDATE SET
                        title = excluded.title,
-                       artist = COALESCE(excluded.artist, catalog_tracks.artist),
-                       duration_seconds = COALESCE(
-                           excluded.duration_seconds, catalog_tracks.duration_seconds
-                       ),
                        song_id = COALESCE(excluded.song_id, catalog_tracks.song_id),
-                       original_song_id = COALESCE(
-                           excluded.original_song_id, catalog_tracks.original_song_id
-                       ),
-                       original_title = COALESCE(
-                           excluded.original_title, catalog_tracks.original_title
-                       ),
-                       original_artist = COALESCE(
-                           excluded.original_artist, catalog_tracks.original_artist
-                       ),
-                       original_work = COALESCE(
-                           excluded.original_work, catalog_tracks.original_work
-                       ),
-                       original_url = COALESCE(
-                           excluded.original_url, catalog_tracks.original_url
-                       )",
-                    params![
-                        alb.provider,
-                        alb.album_id,
-                        trk.disc_number as i64,
-                        trk.track_number as i64,
-                        trk.title,
-                        trk.artist,
-                        trk.duration_seconds.map(i64::from),
-                        trk.song_id,
-                        trk.original_song_id,
-                        orig_title,
-                        orig_artist,
-                        orig_work,
-                        orig_url,
-                    ],
+                       artist = COALESCE(excluded.artist,
+                           IIF(excluded.song_id <> song_id, NULL, artist)),
+                       duration_seconds = COALESCE(excluded.duration_seconds,
+                           IIF(excluded.song_id <> song_id, NULL, duration_seconds)),
+                       original_song_id = COALESCE(excluded.original_song_id,
+                           IIF(excluded.song_id <> song_id, NULL, original_song_id)),
+                       original_title = COALESCE(excluded.original_title,
+                           IIF(excluded.song_id <> song_id, NULL, original_title)),
+                       original_artist = COALESCE(excluded.original_artist,
+                           IIF(excluded.song_id <> song_id, NULL, original_artist)),
+                       original_work = COALESCE(excluded.original_work,
+                           IIF(excluded.song_id <> song_id, NULL, original_work)),
+                       original_url = COALESCE(excluded.original_url,
+                           IIF(excluded.song_id <> song_id, NULL, original_url))",
+                )?
+                .execute(params![
+                    alb.provider,
+                    alb.album_id,
+                    trk.disc_number,
+                    trk.track_number,
+                    trk.title,
+                    trk.artist,
+                    trk.duration_seconds.map(i64::from),
+                    trk.song_id,
+                    trk.original_song_id,
+                    orig_title,
+                    orig_artist,
+                    orig_work,
+                    orig_url,
+                ])?;
+            }
+            if let Some(details) = details {
+                apply_album(
+                    &tx,
+                    (&alb.provider, &alb.album_id),
+                    &alb.title,
+                    details,
+                    WriteMode::Sync,
                 )?;
             }
         }
@@ -1176,6 +1316,22 @@ impl MetadataCache {
 
     /// Upsert a single catalog song and backfill any referencing `catalog_tracks` rows.
     pub fn upsert_catalog_song_and_backfill(&self, s: &CatalogSongInput) -> Result<usize> {
+        self.write_song_and_lineage(s, None)
+    }
+
+    pub(crate) fn upsert_detailed_song(
+        &self,
+        song: &CatalogSongInput,
+        details: &TrackDetails,
+    ) -> Result<usize> {
+        self.write_song_and_lineage(song, Some(details))
+    }
+
+    fn write_song_and_lineage(
+        &self,
+        s: &CatalogSongInput,
+        details: Option<&TrackDetails>,
+    ) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let now = unix_now();
         tx.execute(
@@ -1228,6 +1384,9 @@ impl MetadataCache {
                 s.source_url,
             ],
         )?;
+        if let Some(details) = details {
+            apply_song(&tx, &s.provider, details, WriteMode::Sync)?;
+        }
         tx.commit()?;
         Ok(updated_tracks)
     }
@@ -1235,12 +1394,34 @@ impl MetadataCache {
     /// Upsert a batch of newly added or edited catalog albums + tracks without altering
     /// initial full-sync offset cursors.
     pub fn upsert_catalog_albums_batch(&self, albums: &[CatalogAlbumInput]) -> Result<()> {
-        if albums.is_empty() {
+        let Some(first) = albums.first() else {
             return Ok(());
+        };
+        let mut cursor = self.incremental_cursor(&first.provider)?;
+        let offset = cursor.next_offset;
+        self.commit_albums_page(&mut cursor, albums, offset)
+    }
+
+    pub(crate) fn upsert_detailed_albums_batch(
+        &self,
+        albums: &[(CatalogAlbumInput, AlbumDetails)],
+    ) -> Result<()> {
+        let Some((first, _)) = albums.first() else {
+            return Ok(());
+        };
+        let mut cursor = self.incremental_cursor(&first.provider)?;
+        let offset = cursor.next_offset;
+        self.commit_detailed_albums_page(&mut cursor, albums, offset)
+    }
+
+    fn incremental_cursor(&self, provider: &str) -> Result<SyncCursorRecord> {
+        let task_key = format!("{provider}:incremental");
+        if let Some(existing) = self.get_sync_cursor(&task_key)? {
+            return Ok(existing);
         }
-        let mut dummy = SyncCursorRecord {
-            task_key: "_tmp".to_string(),
-            provider: albums[0].provider.clone(),
+        Ok(SyncCursorRecord {
+            task_key,
+            provider: provider.to_owned(),
             entity_kind: "incremental".to_string(),
             next_offset: 0,
             total_count: None,
@@ -1253,14 +1434,7 @@ impl MetadataCache {
             last_error: None,
             started_at: unix_now(),
             updated_at: unix_now(),
-        };
-        if let Some(existing) = self.get_sync_cursor(&format!("{}:incremental", dummy.provider))? {
-            dummy = existing;
-        } else {
-            dummy.task_key = format!("{}:incremental", dummy.provider);
-        }
-        let keep_off = dummy.next_offset;
-        self.commit_albums_page(&mut dummy, albums, keep_off)
+        })
     }
 
     /// Backfill `original_title / original_artist / original_work / original_url` on any
@@ -1405,38 +1579,6 @@ impl MetadataCache {
             limit,
             offset,
         )
-    }
-
-    pub fn get_catalog_album_tracks(
-        &self,
-        provider: &str,
-        album_id: &str,
-    ) -> Result<Vec<CatalogTrackRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT disc_number, track_number, title, artist, duration_seconds,
-                    original_title, original_artist, original_work, original_url
-             FROM catalog_tracks
-             WHERE provider = ?1 AND album_id = ?2
-             ORDER BY disc_number ASC, track_number ASC",
-        )?;
-        let rows = stmt.query_map(params![provider, album_id], |r| {
-            Ok(CatalogTrackRow {
-                disc_number: r.get::<_, i64>(0)? as u32,
-                track_number: r.get::<_, i64>(1)? as u32,
-                title: r.get(2)?,
-                artist: r.get(3)?,
-                duration_seconds: r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
-                original_title: r.get(5)?,
-                original_artist: r.get(6)?,
-                original_work: r.get(7)?,
-                original_url: r.get(8)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
     }
 
     /// Search local `catalog_albums` + `catalog_tracks` by catalog number and/or album title,

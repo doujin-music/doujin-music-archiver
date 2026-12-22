@@ -2,12 +2,16 @@
 
 mod index;
 
-use super::{normalize_circle_key, CatalogAlbumFilters, CatalogAlbumRow, MetadataCache};
+use super::{
+    normalize_circle_key, AlbumPageRequest, AlbumSort, CatalogAlbumFilters, CatalogAlbumRow,
+    MetadataCache,
+};
 use anyhow::{Context, Result};
 use index::{compact_number, normalize};
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
+use std::cmp::Ordering;
+use std::str::Split;
 
 // With detail=none each phrase must fit in a single trigram. MATCH
 // can admit false positives, which evaluate() checks against the text.
@@ -116,6 +120,40 @@ impl SearchField {
     }
 }
 
+// Preserve the public search field names while retrieving the exact
+// spelling that matched, including credits without a linked artist.
+#[derive(Clone, Copy)]
+enum IndexedField {
+    Base(SearchField),
+    AlbumCn,
+    AlbumEn,
+    TrackCn,
+    TrackEn,
+    AlbumCredit(u32),
+    TrackCredit(u32),
+}
+
+impl IndexedField {
+    fn result(self) -> (SearchField, &'static str) {
+        match self {
+            Self::Base(field) => (field, field.column()),
+            Self::AlbumCn => (SearchField::Title, "title_cn"),
+            Self::AlbumEn => (SearchField::Title, "title_en"),
+            Self::TrackCn => (SearchField::Track, "track_cn"),
+            Self::TrackEn => (SearchField::Track, "track_en"),
+            Self::AlbumCredit(_) => (SearchField::AlbumArtist, "album_credit"),
+            Self::TrackCredit(_) => (SearchField::Artist, "track_credit"),
+        }
+    }
+
+    fn credit_order(self) -> Option<u32> {
+        match self {
+            Self::AlbumCredit(order) | Self::TrackCredit(order) => Some(order),
+            _ => None,
+        }
+    }
+}
+
 struct Term {
     text: String,
     number: String,
@@ -146,13 +184,14 @@ impl Term {
         Some(format!("({alternatives})"))
     }
 
-    fn best(&self, fields: &[(SearchField, &str)]) -> Option<(Rank, SearchField)> {
+    fn best(&self, fields: &[(IndexedField, &str)]) -> Option<(Rank, IndexedField)> {
         if self.text.is_empty() {
             return None;
         }
         fields
             .iter()
-            .filter_map(|&(field, value)| {
+            .filter_map(|&(source, value)| {
+                let (field, _) = source.result();
                 let rank = if field == SearchField::CatalogNumber
                     && !self.number.is_empty()
                     && value.split('/').any(|part| part == self.number)
@@ -173,7 +212,7 @@ impl Term {
                 } else {
                     return None;
                 };
-                Some((rank, field))
+                Some((rank, source))
             })
             .min_by_key(|hit| hit.0)
     }
@@ -184,18 +223,18 @@ struct Query {
     terms: Vec<Term>,
     circle: Term,
     artist: String,
+    role: String,
 }
 
 #[derive(Clone, Copy)]
 struct Hit {
     rank: Rank,
-    field: SearchField,
+    field: IndexedField,
     position: Option<(u32, u32)>,
     count: usize,
 }
 
-fn document_fields<const N: usize>(line: &str) -> Result<[&str; N]> {
-    let mut values = line.split('\t');
+fn document_fields<'a, const N: usize>(values: &mut Split<'a, char>) -> Result<[&'a str; N]> {
     let mut fields = [""; N];
     for field in &mut fields {
         *field = values
@@ -206,7 +245,11 @@ fn document_fields<const N: usize>(line: &str) -> Result<[&str; N]> {
 }
 
 impl Query {
-    fn new(conn: &Connection, filters: CatalogAlbumFilters<'_>) -> Result<Self> {
+    fn new(
+        conn: &Connection,
+        filters: CatalogAlbumFilters<'_>,
+        role: Option<&str>,
+    ) -> Result<Self> {
         let raw = filters.keyword.unwrap_or_default().trim();
         let circle = filters.circle.unwrap_or_default();
         let words = split_terms(raw);
@@ -248,6 +291,7 @@ impl Query {
             circle: terms.remove(0),
             terms,
             artist: normalize(filters.artist.unwrap_or_default()),
+            role: normalize(role.unwrap_or_default()),
         })
     }
 
@@ -259,50 +303,79 @@ impl Query {
         if let Some(artist) = trigrams(&self.artist) {
             groups.push(artist);
         }
+        if let Some(role) = trigrams(&self.role) {
+            groups.push(role);
+        }
         groups.extend(self.terms.iter().filter_map(Term::posting_query));
         (!groups.is_empty()).then(|| groups.join(" AND "))
     }
 
+    // A role and name must match one credit. The unstructured artist
+    // string remains eligible only when no role is requested.
+    fn match_artist<'a>(
+        &self,
+        fields: &mut Vec<(IndexedField, &'a str)>,
+        mut credits: Split<'a, char>,
+        artist: (SearchField, &str),
+        credit_field: fn(u32) -> IndexedField,
+    ) -> Result<Option<IndexedField>> {
+        let mut matched = (self.role.is_empty() && artist.1.contains(&self.artist))
+            .then_some(IndexedField::Base(artist.0));
+        while let Some(order) = credits.next() {
+            let [role, name] = document_fields(&mut credits)?;
+            let field = credit_field(order.parse()?);
+            fields.push((field, name));
+            if (self.role.is_empty() || role == self.role) && name.contains(&self.artist) {
+                matched.get_or_insert(field);
+            }
+        }
+        Ok(matched)
+    }
+
     fn evaluate(&self, body: &str) -> Result<Option<Hit>> {
+        use IndexedField::*;
         use SearchField::*;
         let mut lines = body.lines();
-        let header = lines.next().context("missing search document header")?;
-        let [title, circle, artist, number, event, compact] = document_fields(header)?;
+        let mut header = lines
+            .next()
+            .context("missing search document header")?
+            .split('\t');
+        let [title, circle, artist, number, event, cn, en, compact] = document_fields(&mut header)?;
         if !self.circle.matches_circle(circle) {
             return Ok(None);
         }
-        let album = [
-            (Title, title),
-            (Circle, circle),
-            (AlbumArtist, artist),
-            (CatalogNumber, number),
-            (Event, event),
-            (CatalogNumber, compact),
+        let mut fields = vec![
+            (Base(Title), title),
+            (Base(Circle), circle),
+            (Base(AlbumArtist), artist),
+            (Base(CatalogNumber), number),
+            (Base(Event), event),
+            (Base(CatalogNumber), compact),
+            (AlbumCn, cn),
+            (AlbumEn, en),
         ];
-        let full = self.phrase.best(&album);
+        let album_artist =
+            self.match_artist(&mut fields, header, (AlbumArtist, artist), AlbumCredit)?;
+        let full = self.phrase.best(&fields);
         let mut remaining = Vec::new();
         let mut album_hit = full;
         if full.is_none() {
             for term in &self.terms {
-                if let Some(hit) = term.best(&album) {
+                if let Some(hit) = term.best(&fields) {
                     album_hit.get_or_insert((Rank::Contains, hit.1));
                 } else {
                     remaining.push(term);
                 }
             }
         }
-        let needs_artist = !artist.contains(&self.artist);
-        let needs_track = needs_artist || !remaining.is_empty();
         let mut best = None;
-        if !needs_track {
-            let (rank, field) = album_hit.unwrap_or_else(|| {
-                let field = if self.artist.is_empty() {
-                    Circle
-                } else {
-                    AlbumArtist
-                };
-                (Rank::Contains, field)
-            });
+        if let Some(matched) = album_artist.filter(|_| remaining.is_empty()) {
+            let reason = if self.artist.is_empty() && self.role.is_empty() {
+                Base(Circle)
+            } else {
+                matched
+            };
+            let (rank, field) = album_hit.unwrap_or((Rank::Contains, reason));
             best = Some(Hit {
                 rank,
                 field,
@@ -316,19 +389,28 @@ impl Query {
 
         let mut count = 0;
         for line in lines {
-            let [name, singer, original, composer, work, disc, track] = document_fields(line)?;
-            if needs_artist && !singer.contains(&self.artist) {
+            let mut values = line.split('\t');
+            let [name, singer, original, composer, work, cn, en, disc, track] =
+                document_fields(&mut values)?;
+            fields.clear();
+            fields.extend([
+                (Base(Track), name),
+                (Base(Artist), singer),
+                (Base(OriginalTitle), original),
+                (Base(OriginalArtist), composer),
+                (Base(OriginalWork), work),
+                (TrackCn, cn),
+                (TrackEn, en),
+            ]);
+            let credit = self.match_artist(&mut fields, values, (Artist, singer), TrackCredit)?;
+            if album_artist.is_none() && credit.is_none() {
                 continue;
             }
-            let track_fields = [
-                (Track, name),
-                (Artist, singer),
-                (OriginalTitle, original),
-                (OriginalArtist, composer),
-                (OriginalWork, work),
-            ];
-            let Some((rank, field)) = self.track_hit(&track_fields, &remaining, needs_artist)
-            else {
+            let Some((rank, field)) = self.track_hit(
+                &fields,
+                &remaining,
+                credit.filter(|_| album_artist.is_none()),
+            ) else {
                 continue;
             };
             count += 1;
@@ -357,17 +439,16 @@ impl Query {
 
     fn track_hit(
         &self,
-        fields: &[(SearchField, &str)],
+        fields: &[(IndexedField, &str)],
         remaining: &[&Term],
-        needs_artist: bool,
-    ) -> Option<(Rank, SearchField)> {
+        mut field: Option<IndexedField>,
+    ) -> Option<(Rank, IndexedField)> {
         if let Some(hit) = self.phrase.best(fields) {
             return Some(hit);
         }
-        let mut field = needs_artist.then_some(SearchField::Artist);
         for term in remaining {
             let hit = term.best(fields)?;
-            if field.is_none() || hit.1 == SearchField::Track {
+            if field.is_none() || hit.1.result().0 == SearchField::Track {
                 field = Some(hit.1);
             }
         }
@@ -381,9 +462,15 @@ struct Candidate {
     provider: String,
     album_id: String,
     hit: Hit,
+    release_key: Option<String>,
 }
 
-fn candidates(conn: &Connection, provider: Option<&str>, query: &Query) -> Result<Vec<Candidate>> {
+fn candidates(
+    conn: &Connection,
+    provider: Option<&str>,
+    query: &Query,
+    sort: AlbumSort,
+) -> Result<Vec<Candidate>> {
     // Short Japanese names often have no trigram. For those, scan the
     // compact documents using a necessary literal (including aliases).
     let term = query
@@ -391,7 +478,9 @@ fn candidates(conn: &Connection, provider: Option<&str>, query: &Query) -> Resul
         .iter()
         .max_by_key(|term| term.text.len())
         .unwrap_or(&query.circle);
-    let literal = if term.text.is_empty() {
+    let literal = if term.text.is_empty() && query.artist.is_empty() {
+        &query.role
+    } else if term.text.is_empty() {
         &query.artist
     } else {
         &term.text
@@ -400,7 +489,8 @@ fn candidates(conn: &Connection, provider: Option<&str>, query: &Query) -> Resul
     let posting_query = query.posting_query();
     let mut select = if posting_query.is_some() {
         conn.prepare(
-            "SELECT id, provider, album_id, updated_at, body FROM catalog_search
+            "SELECT s.id, provider, album_id, s.updated_at, s.body, a.release_key
+             FROM catalog_search AS s INNER JOIN catalog_albums AS a USING (provider, album_id)
              WHERE (?1 IS NULL OR provider = ?1) AND id IN (
                  SELECT rowid FROM catalog_search_fts(?2)
                  UNION ALL
@@ -409,9 +499,10 @@ fn candidates(conn: &Connection, provider: Option<&str>, query: &Query) -> Resul
         )?
     } else {
         conn.prepare(
-            "SELECT id, provider, album_id, updated_at, body FROM catalog_search
+            "SELECT s.id, provider, album_id, s.updated_at, s.body, a.release_key
+             FROM catalog_search AS s INNER JOIN catalog_albums AS a USING (provider, album_id)
              WHERE (?1 IS NULL OR provider = ?1)
-               AND (instr(body, ?2) OR instr(body, ?3) OR circle IN (?4, ?5))",
+               AND (instr(body, ?2) OR instr(body, ?3) OR s.circle IN (?4, ?5))",
         )?
     };
     let mut rows = if let Some(postings) = posting_query {
@@ -444,14 +535,24 @@ fn candidates(conn: &Connection, provider: Option<&str>, query: &Query) -> Resul
                 provider: row.get(1)?,
                 album_id: row.get(2)?,
                 updated: row.get(3)?,
+                release_key: row.get(5)?,
                 hit,
             });
         }
     }
     results.sort_unstable_by(|a, b| {
-        let key = |item: &Candidate| (item.hit.rank, Reverse(item.updated));
-        key(a)
-            .cmp(&key(b))
+        let primary = match sort {
+            AlbumSort::Default => a.hit.rank.cmp(&b.hit.rank),
+            AlbumSort::ReleaseDesc => b.release_key.cmp(&a.release_key),
+            AlbumSort::ReleaseAsc => match (&a.release_key, &b.release_key) {
+                (Some(left), Some(right)) => left.cmp(right),
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (None, None) => Ordering::Equal,
+            },
+        };
+        primary
+            .then_with(|| b.updated.cmp(&a.updated))
             .then_with(|| b.album_id.cmp(&a.album_id))
             .then_with(|| a.provider.cmp(&b.provider))
     });
@@ -462,18 +563,27 @@ fn load_page(conn: &Connection, page: &[Candidate]) -> Result<Vec<CatalogAlbumRo
     // Fetch original spellings for this page in one batch.
     let keys = page
         .iter()
-        .map(|item| (item.id, item.hit.position))
+        .map(|item| (item.id, item.hit.position, item.hit.field.credit_order()))
         .collect::<Vec<_>>();
     let mut select = conn.prepare(
         "SELECT a.provider, a.album_id, a.title, a.circle, a.album_artist, a.catalog_number,
                 a.event_name, a.release_date, a.cover_url, a.track_count, a.source_url,
-                t.title AS track_title, t.artist, t.original_title, t.original_artist, t.original_work
+                a.title_cn, a.title_en, a.description, a.album_type, a.disc_count, a.duration_seconds,
+                a.duration_raw, a.label, a.publisher,
+                t.title AS track_title, t.artist, t.original_title, t.original_artist, t.original_work,
+                t.title_cn AS track_cn, t.title_en AS track_en,
+                ac.credited_name AS album_credit, tc.credited_name AS track_credit
          FROM json_each(?1) AS k
          INNER JOIN catalog_search AS s ON s.id = json_extract(k.value, '$[0]')
          INNER JOIN catalog_albums AS a USING (provider, album_id)
          LEFT JOIN catalog_tracks AS t ON t.provider = a.provider AND t.album_id = a.album_id
             AND t.disc_number = json_extract(k.value, '$[1][0]')
             AND t.track_number = json_extract(k.value, '$[1][1]')
+         LEFT JOIN catalog_album_credits AS ac ON ac.provider = a.provider AND ac.album_id = a.album_id
+            AND json_extract(k.value, '$[1]') IS NULL AND ac.sort_order = json_extract(k.value, '$[2]')
+         LEFT JOIN catalog_track_credits AS tc ON tc.provider = t.provider AND tc.album_id = t.album_id
+            AND tc.disc_number = t.disc_number AND tc.track_number = t.track_number
+            AND tc.sort_order = json_extract(k.value, '$[2]')
          ORDER BY k.key",
     )?;
     let mut rows = select.query([serde_json::to_string(&keys)?])?;
@@ -491,9 +601,10 @@ fn load_page(conn: &Connection, page: &[Candidate]) -> Result<Vec<CatalogAlbumRo
         } else {
             None
         };
+        let (field, column) = hit.field.result();
         album.search_match = Some(CatalogSearchMatch {
-            field: hit.field,
-            value: row.get(hit.field.column())?,
+            field,
+            value: row.get(column)?,
             track,
             track_count: hit.count,
         });
@@ -502,7 +613,7 @@ fn load_page(conn: &Connection, page: &[Candidate]) -> Result<Vec<CatalogAlbumRo
     Ok(results)
 }
 
-fn album_row(row: &Row<'_>) -> rusqlite::Result<CatalogAlbumRow> {
+pub(super) fn album_row(row: &Row<'_>) -> rusqlite::Result<CatalogAlbumRow> {
     Ok(CatalogAlbumRow {
         provider: row.get(0)?,
         album_id: row.get(1)?,
@@ -515,6 +626,16 @@ fn album_row(row: &Row<'_>) -> rusqlite::Result<CatalogAlbumRow> {
         cover_url: row.get(8)?,
         track_count: row.get(9)?,
         source_url: row.get(10)?,
+        title_cn: row.get("title_cn")?,
+        title_en: row.get("title_en")?,
+        description: row.get("description")?,
+        album_type: row.get("album_type")?,
+        disc_count: row.get("disc_count")?,
+        duration_seconds: row.get("duration_seconds")?,
+        duration_raw: row.get("duration_raw")?,
+        label: row.get("label")?,
+        publisher: row.get("publisher")?,
+        credits: Vec::new(),
         search_match: None,
     })
 }
@@ -522,25 +643,33 @@ fn album_row(row: &Row<'_>) -> rusqlite::Result<CatalogAlbumRow> {
 fn browse(
     conn: &Connection,
     provider: Option<&str>,
-    limit: usize,
-    offset: usize,
+    page: AlbumPageRequest,
 ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
     let total = conn.query_row(
         "SELECT count(*) FROM catalog_albums WHERE ?1 IS NULL OR provider = ?1",
         [provider],
         |row| row.get(0),
     )?;
-    let mut select = conn.prepare(
+    let mut select = conn.prepare(&format!(
         "SELECT provider, album_id, title, circle, album_artist, catalog_number, event_name,
-                release_date, cover_url, track_count, source_url
-         FROM catalog_albums WHERE ?1 IS NULL OR provider = ?1
-         ORDER BY updated_at DESC, album_id DESC, provider LIMIT ?2 OFFSET ?3",
-    )?;
-    let rows = select.query_map(params![provider, limit, offset], album_row)?;
+                release_date, cover_url, track_count, source_url,
+                title_cn, title_en, description, album_type, disc_count,
+                duration_seconds, duration_raw, label, publisher
+         FROM catalog_albums AS a WHERE ?1 IS NULL OR provider = ?1
+         ORDER BY {} LIMIT ?2 OFFSET ?3",
+        page.sort.order_by()
+    ))?;
+    let rows = select.query_map(params![provider, page.limit, page.offset], album_row)?;
     Ok((total, rows.collect::<rusqlite::Result<_>>()?))
 }
 
 impl MetadataCache {
+    /// Build any pending search documents without running a query.
+    pub fn refresh_search_index(&self) -> Result<()> {
+        index::snapshot(&self.conn)?.commit()?;
+        Ok(())
+    }
+
     /// Return a page of distinct albums, ranked before pagination.
     pub fn query_filtered_catalog_albums(
         &self,
@@ -548,21 +677,55 @@ impl MetadataCache {
         limit: usize,
         offset: usize,
     ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
+        self.query_catalog_albums_by_role(filters, None, limit, offset)
+    }
+
+    /// Apply an optional exact role to the album or track artist filter.
+    /// Blank roles retain legacy free-text artist matching.
+    pub fn query_catalog_albums_by_role(
+        &self,
+        filters: CatalogAlbumFilters<'_>,
+        role: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
+        self.catalog_page(
+            filters,
+            role,
+            AlbumPageRequest {
+                sort: AlbumSort::Default,
+                limit,
+                offset,
+            },
+        )
+    }
+
+    pub(crate) fn catalog_page(
+        &self,
+        filters: CatalogAlbumFilters<'_>,
+        role: Option<&str>,
+        mut page: AlbumPageRequest,
+    ) -> Result<(u64, Vec<CatalogAlbumRow>)> {
         let provider = filters.provider.map(str::trim).filter(|s| !s.is_empty());
-        let limit = limit.min(200);
-        if [filters.keyword, filters.circle, filters.artist]
+        page.limit = page.limit.min(200);
+        if [filters.keyword, filters.circle, filters.artist, role]
             .into_iter()
             .flatten()
             .all(|s| s.trim().is_empty())
         {
             let snapshot = self.conn.unchecked_transaction()?;
-            return browse(&snapshot, provider, limit, offset);
+            let (total, mut page) = browse(&snapshot, provider, page)?;
+            super::load_album_credits(&snapshot, &mut page)?;
+            return Ok((total, page));
         }
         let snapshot = index::snapshot(&self.conn)?;
-        let query = Query::new(&snapshot, filters)?;
-        let results = candidates(&snapshot, provider, &query)?;
+        let query = Query::new(&snapshot, filters, role)?;
+        let results = candidates(&snapshot, provider, &query, page.sort)?;
         let total = results.len();
+        let AlbumPageRequest { limit, offset, .. } = page;
         let page = &results[offset.min(total)..offset.saturating_add(limit).min(total)];
-        Ok((u64::try_from(total)?, load_page(&snapshot, page)?))
+        let mut albums = load_page(&snapshot, page)?;
+        super::load_album_credits(&snapshot, &mut albums)?;
+        Ok((u64::try_from(total)?, albums))
     }
 }
