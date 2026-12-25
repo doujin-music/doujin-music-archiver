@@ -12,6 +12,20 @@
   margin-bottom: 16px;
 }
 
+.catalog-layout {
+  display: contents;
+}
+
+/* Phone-only filter chrome; hidden in the desktop layout. */
+.filter-clear,
+.active-filters,
+.sort-select-mobile,
+.cover-badge,
+.work-card-date,
+.pagination-status {
+  display: none;
+}
+
 .filter-strip :is(select, button, input) {
   height: 34px;
 }
@@ -427,19 +441,295 @@
 }
 
 @media (max-width: 760px) {
-  .credit-inputs {
-    width: 100%;
-  }
-  .credit-filter input {
-    font-size: 16px;
-  }
-  .credit-filter input::placeholder {
-    font-size: 13px;
-  }
-  .card-grid {
-    gap: 14px;
-  }
   .aliases-form input {
     max-width: 100%;
+  }
+
+  /* Catalog: filter chips, active tags, then the count row. */
+  .catalog-layout {
+    display: flex;
+    flex-direction: column;
+  }
+  .catalog-layout .filter-strip {
+    order: 1;
+  }
+  .catalog-layout .active-filters {
+    order: 2;
+  }
+  .catalog-layout .page-heading {
+    order: 3;
+  }
+  .catalog-layout .catalog-stats {
+    order: 4;
+  }
+  .catalog-layout
+    :is(.table-wrap, .card-grid, .empty-state, .task-bar, .muted) {
+    order: 5;
+  }
+  .catalog-layout .pagination {
+    order: 6;
+  }
+
+  .catalog-layout .filter-strip {
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin-bottom: 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .catalog-layout .filter-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .credit-inputs {
+    display: contents;
+  }
+  .credit-filter {
+    flex: 0 1 auto;
+    height: 38px;
+    max-width: 46%;
+    padding: 0 6px 0 14px;
+    border-color: transparent;
+    border-radius: 999px;
+    background: var(--panel-alt);
+  }
+  .credit-filter label {
+    gap: 4px;
+    color: var(--text);
+    font-size: 14px;
+  }
+  .credit-filter label::after {
+    content: "⌄";
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .credit-filter input {
+    width: auto;
+    max-width: 8em;
+    field-sizing: content;
+    font-size: 14px;
+  }
+  .credit-filter input::placeholder {
+    color: transparent;
+  }
+  .credit-filter.active {
+    background: var(--text);
+    color: var(--bg);
+  }
+  .credit-filter.active label,
+  .credit-filter.active input {
+    color: var(--bg);
+  }
+  .credit-filter.active label::after {
+    color: var(--bg);
+    opacity: 0.6;
+  }
+  .credit-filter .icon-button {
+    width: 24px;
+    height: 24px;
+    color: inherit;
+  }
+
+  .filter-strip .source-filter {
+    order: 3;
+    flex: none;
+    height: 38px;
+    padding: 0 28px 0 14px;
+    border-color: transparent;
+    border-radius: 999px;
+    background-color: var(--panel-alt);
+    font-size: 14px;
+  }
+  .filter-strip .source-filter.active {
+    background-color: var(--text);
+    color: var(--bg);
+  }
+  .catalog-layout .credit-filter:nth-child(1) {
+    order: 1;
+  }
+  .catalog-layout .credit-filter:nth-child(2) {
+    order: 2;
+  }
+  .sort-select-desktop {
+    display: none;
+  }
+  .filter-clear {
+    display: block;
+    order: 4;
+    flex: none;
+    height: 38px;
+    padding-inline: 6px;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .catalog-stats-toggle {
+    order: 5;
+    flex: none;
+    height: 38px;
+    margin-left: auto;
+    padding-inline: 12px;
+    border-color: transparent;
+    border-radius: 999px;
+    background: var(--panel-alt);
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .catalog-stats-toggle.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+
+  .active-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .active-filter-tag {
+    height: 32px;
+    padding-inline: 12px;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .active-filter-tag span {
+    color: var(--muted);
+  }
+
+  /* Count row: total on the left, sort and view toggle on the right. */
+  .catalog-layout .page-heading {
+    flex-wrap: nowrap;
+    margin-bottom: 14px;
+  }
+  .catalog-layout .page-heading > div:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sort-select-mobile {
+    display: block;
+    height: 34px;
+    padding: 0 26px 0 8px;
+    border-color: transparent;
+    background-color: transparent;
+    font-size: 14px;
+  }
+  .page-heading .view-toggle {
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  .page-heading .view-toggle .icon-button {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* Three-column cover grid with borderless cards. */
+  .card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px 10px;
+  }
+  .work-card {
+    border-color: transparent;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .work-card:is(:hover, :focus-visible, .selected) {
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .work-card.selected .work-cover {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .work-cover {
+    aspect-ratio: 1 / 1;
+    border-radius: 10px;
+  }
+  .work-cover::after {
+    background: none;
+  }
+  .cover-open {
+    display: none;
+  }
+  .cover-badge {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    z-index: 1;
+    display: block;
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: #0000008c;
+    color: #fff;
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .work-card-body {
+    gap: 1px;
+    padding: 7px 1px 0;
+  }
+  .work-card-kicker,
+  .work-card-tags {
+    display: none;
+  }
+  .work-card-title {
+    min-height: 0;
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+  .work-card-meta {
+    font-size: 12px;
+  }
+  .work-card-date {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  /* Centered pager without the jump form. */
+  .pagination {
+    justify-content: center;
+    gap: 4px;
+    margin-top: 24px;
+  }
+  .pagination form {
+    display: none;
+  }
+  .pagination button {
+    height: 38px;
+    padding-inline: 10px;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .pagination button:enabled {
+    color: var(--text);
+  }
+  .pagination-status {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-inline: 6px;
+    color: var(--muted);
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  .pagination-status::before,
+  .pagination-status::after {
+    content: "|";
+    opacity: 0.5;
   }
 }

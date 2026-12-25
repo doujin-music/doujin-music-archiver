@@ -297,6 +297,10 @@ button.active {
   text-overflow: ellipsis;
 }
 
+.nav-short-label {
+  display: none;
+}
+
 .nav-item:last-child {
   margin-top: auto;
 }
@@ -514,6 +518,17 @@ button.active {
   font-weight: 650;
 }
 
+.page-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.count-mobile {
+  display: none;
+}
+
 .view-toggle {
   display: flex;
   margin-left: auto;
@@ -551,68 +566,149 @@ button.active {
 
 @media (max-width: 760px) {
   :root {
-    --sidebar-collapsed: 56px;
     --content-padding: 15px;
   }
-  .layout .sidebar {
-    padding-inline: 6px;
-    gap: 17px;
+
+  /* Sidebar becomes a fixed bottom tab bar. */
+  .layout .sidebar,
+  .layout .sidebar.collapsed {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 20;
+    flex: none;
+    flex-direction: row;
+    gap: 0;
+    padding: 6px 8px calc(var(--safe-bottom) + 6px);
+    background: var(--surface-glass);
+    border-top: 1px solid var(--border);
+    border-right: none;
+    overflow: visible;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
   }
+  .layout .sidebar[aria-hidden="true"] {
+    margin-left: 0;
+    pointer-events: auto;
+  }
+  .sidebar .sidebar-brand {
+    display: none;
+  }
+  .sidebar nav {
+    flex: 1;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 2px;
+  }
+  .sidebar .nav-item,
+  .sidebar.collapsed .nav-item {
+    flex: 1;
+    width: auto;
+    min-height: 50px;
+    padding: 4px 2px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 550;
+  }
+  .sidebar .nav-label {
+    display: none;
+  }
+  .sidebar .nav-short-label {
+    display: block;
+  }
+  .nav-item:last-child {
+    margin-top: 0;
+  }
+  .nav-item:last-child::before {
+    content: none;
+  }
+  .nav-item[aria-current] {
+    color: var(--text);
+  }
+
+  .main-pane {
+    scroll-padding-bottom: calc(var(--safe-bottom) + 76px);
+  }
+  .page-content {
+    padding-top: 14px;
+    padding-bottom: calc(var(--safe-bottom) + 92px);
+  }
+  .page-heading {
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .page-heading h1 {
+    display: none;
+  }
+  .page-heading .count-desktop {
+    display: none;
+  }
+  .page-heading .count-mobile {
+    display: inline;
+  }
+  .page-count {
+    font-size: 13px;
+  }
+
+  /* Search capsule with a white pill submit, actions as icon row below. */
   .topbar {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 2px 8px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-height: 0;
     padding-block: 10px;
+  }
+  .topbar .topbar-menu {
+    display: none;
+  }
+  .search-box {
+    max-width: none;
+    height: 46px;
+    gap: 8px;
+    padding: 4px 4px 4px 14px;
+    border-color: transparent;
+    border-radius: 999px;
   }
   .search-box input {
     font-size: 16px;
   }
   .search-box input::placeholder {
-    font-size: 13px;
+    font-size: 14px;
+  }
+  .search-submit {
+    align-self: stretch;
+    padding-inline: 20px;
+    border-radius: 999px;
+    background: var(--text);
+    color: var(--bg);
+    font-size: 14px;
+    font-weight: 600;
   }
   .topbar-actions {
-    gap: 4px;
+    margin-left: 0;
+    justify-content: flex-end;
+    gap: 6px;
   }
   .topbar-actions .icon-button,
-  .tool {
+  .topbar-actions .tool {
     justify-content: center;
     padding: 0;
-    width: 32px;
+    width: 34px;
+    height: 34px;
   }
-  .tool:not(.primary) span,
-  .tool.primary .icon {
+  .topbar-actions .tool span {
     display: none;
   }
-  .tool.primary {
-    padding-inline: 8px;
-    width: auto;
-  }
-  .page-content {
-    padding-top: 20px;
-  }
-  .page-heading {
-    margin-bottom: 15px;
+  .topbar-actions .tool.primary .icon {
+    display: block;
   }
 }
 
 @media (max-width: 520px) {
-  .search-box,
-  .topbar-actions {
-    grid-column: 2 / -1;
-    max-width: none;
-  }
-  .topbar-actions {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-  .page-heading {
-    align-items: center;
-  }
-  .page-heading > div:first-child {
-    display: grid;
-  }
   .main-pane {
-    scroll-padding-top: 100px;
+    scroll-padding-top: 116px;
   }
 }
 

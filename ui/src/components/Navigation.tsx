@@ -1,15 +1,35 @@
 import { motion } from "motion/react";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ActiveTab } from "../types";
 import { Icon } from "./Icon";
 import { ActionButton, SelectionHighlight } from "./MotionControls";
 
 const TABS = [
-  { id: "archive", label: "抓轨归档", icon: "music" },
-  { id: "catalog", label: "全量曲库", icon: "headphones" },
-  { id: "aliases", label: "社团别名", icon: "users" },
-  { id: "settings", label: "设置与断点", icon: "settings" },
+  { id: "archive", label: "抓轨归档", shortLabel: "归档", icon: "music" },
+  { id: "catalog", label: "全量曲库", shortLabel: "曲库", icon: "headphones" },
+  { id: "aliases", label: "社团别名", shortLabel: "别名", icon: "users" },
+  { id: "settings", label: "设置与断点", shortLabel: "设置", icon: "settings" },
 ] as const;
+
+const MOBILE_QUERY = "(max-width: 760px)";
+
+/** Track the phone layout breakpoint used by the mobile CSS. */
+export function useMobileLayout(): boolean {
+  const [mobile, setMobile] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(MOBILE_QUERY).matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia(MOBILE_QUERY);
+    const update = () => setMobile(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return mobile;
+}
 
 /** Persist a display preference locally in this browser. */
 export function useDisplayFlag(name: string) {
@@ -46,13 +66,17 @@ export function Sidebar({
   onNavigate: (next: ActiveTab) => void;
 }) {
   const [collapsed, setCollapsed] = useDisplayFlag("sidebar-collapsed");
+  const mobile = useMobileLayout();
   const collapseLabel = collapsed ? "展开导航文字" : "折叠为图标栏";
+  // On phones the sidebar becomes the bottom tab bar, so it stays visible
+  // even if it was hidden on a wider screen.
+  const effectiveHidden = hidden && !mobile;
   return (
     <aside
       id="library-sidebar"
       className={collapsed ? "sidebar collapsed" : "sidebar"}
-      inert={hidden}
-      aria-hidden={hidden}
+      inert={effectiveHidden}
+      aria-hidden={effectiveHidden}
     >
       <div className="sidebar-brand">
         <button
@@ -79,7 +103,7 @@ export function Sidebar({
         </ActionButton>
       </div>
       <nav aria-label="主导航">
-        {TABS.map(({ id, label, icon }) => (
+        {TABS.map(({ id, label, shortLabel, icon }) => (
           <ActionButton
             type="button"
             key={id}
@@ -92,6 +116,9 @@ export function Sidebar({
             {activeTab === id && <SelectionHighlight group="sidebar" />}
             <Icon name={icon} />
             <span className="nav-label">{label}</span>
+            <span className="nav-short-label" aria-hidden="true">
+              {shortLabel}
+            </span>
           </ActionButton>
         ))}
       </nav>

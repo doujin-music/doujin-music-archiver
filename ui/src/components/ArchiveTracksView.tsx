@@ -359,6 +359,8 @@ export function ArchiveTracksView({
                     {isArchived ? "已归档" : "待执行"}
                   </span>
                 }
+                coverBadge={album.tracks.length + " 首"}
+                date={tags.date}
                 tags={[album.tracks.length + " 轨", tags.event, tags.date]}
                 selected={selectedKey?.startsWith(aIdx + ":") ?? false}
                 onOpen={() => onSelectTrack(aIdx, tIdx)}
