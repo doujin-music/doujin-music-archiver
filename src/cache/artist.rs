@@ -170,7 +170,7 @@ fn credited_albums(
     Ok((roles, total, ids))
 }
 
-fn load_albums(conn: &Connection, ids: &[i64]) -> Result<Vec<CatalogAlbumRow>> {
+pub(super) fn load_albums(conn: &Connection, ids: &[i64]) -> Result<Vec<CatalogAlbumRow>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }

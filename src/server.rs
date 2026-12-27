@@ -622,6 +622,9 @@ fn handle_connection(
         ("GET", "/api/catalog/artist") => {
             catalog_detail::artist(&mut stream, &cfg.cache_db, &query)?;
         }
+        ("GET", "/api/catalog/related") => {
+            catalog_detail::related(&mut stream, &cfg.cache_db, &query)?;
+        }
         ("GET", "/api/catalog/lyrics") => {
             catalog_detail::lyrics(&mut stream, &cfg.cache_db, &query)?;
         }

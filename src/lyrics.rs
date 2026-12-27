@@ -1,6 +1,7 @@
 //! Import and read lyrics by provider and exact track position.
 
 mod lrc;
+pub mod sync;
 mod vocadb;
 
 pub use lrc::LyricLine;

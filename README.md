@@ -11,6 +11,8 @@
   本地统一社团罗马音与异体字别名，并将原曲信息写入 `ORIGINAL_TITLE`、`ORIGINAL_ARTIST`、`ORIGINAL_WORK` 与 `ORIGINAL_URL` 标签。
 - **本地结构化曲库与全文检索**：基于 SQLite 与 FTS5 存储专辑、分轨、职务署名、多版本歌词及实体唱片版次信息。
   支持大小写、全半角、平片假名与盘号连字符归一检索，支持按发行日期排序，并可按需查询 Apple Music 日本区与 Deezer 流媒体链接。
+  在专辑详情中展开「相关专辑」，可查看最多 10 张具有共同署名的作品及匹配职务。
+  已导入日本相关发行快照的曲库可在网页按 MusicBrainz 筛选，后续由独立容器按小时序号补齐变更。
 - **Web 控制台与只读发布**：内置 HTTP 服务托管本地管理控制台，也支持构建纯静态只读前端（如部署至 GitHub Pages）或通过只读网关对接移动端。
 
 ## 环境要求
@@ -66,6 +68,7 @@ VITE_CATALOG_API_BASE=https://music.example.com npm --prefix ui run build -- \
 ## 常用命令与曲库维护
 
 全局参数 `--cache-db <PATH>` 用于指定本地 SQLite 数据库路径（默认 `data/cache.db`）。
+MusicBrainz 的快照导入和增量更新使用[专用补录脚本](data_enrichment/README.md#musicbrainz-日本相关发行)，部署步骤见 [Docker 说明](docker/README.md#musicbrainz-增量更新)。
 
 | 子命令 | 说明 |
 | --- | --- |
@@ -105,15 +108,43 @@ VITE_CATALOG_API_BASE=https://music.example.com npm --prefix ui run build -- \
 - `GET /api/catalog/tracks`：获取专辑分轨、职务署名与原曲信息
 - `GET /api/catalog/releases`：获取实体唱片版次、条码与购碟链接
 - `GET /api/catalog/artist`：获取创作者主页、职务统计与参与作品
+- `GET /api/catalog/related?provider=touhoudb&album_id=2692` 获取相关专辑及共同署名
 - `GET /api/catalog/lyrics`：按专辑、碟号与曲序读取多版本歌词
+
+相关专辑在同一数据源内按艺术家编号和相同职务匹配专辑与分轨署名。
+每个编号只计权重最高的一项，优先考虑作曲、编曲、作词、演唱、制作和混音改编，同分时优先选择发行时间相近的作品。
+缺少可匹配署名时返回空列表。
 
 可选环境变量：
 
 - `BGM_ACCESS_TOKEN`：Bangumi API v0 个人访问令牌（未设置时以公开匿名权限访问）。
 - `DMA_UI_DIR`：自定义前端构建产物目录（默认读取 `ui/dist`）。
 
-服务器 Docker Compose 部署、只读网关与常驻定时任务见 [docker/README.md](docker/README.md)。
-三站专辑详情离线补抓与 MusicBrainz 日本相关发行导入见 [data_enrichment/README.md](data_enrichment/README.md)。
+## 项目结构
+
+| 功能 | 目录与入口 |
+| --- | --- |
+| 命令行与公共接口 | [src/main.rs](src/main.rs) 解析命令，[src/lib.rs](src/lib.rs) 导出 Rust 模块 |
+| 抓轨归档 | [src/archive/](src/archive/) 包含扫描、编码恢复、CUE 解析、元数据匹配、计划和执行 |
+| 曲库与检索 | [src/cache/](src/cache/) 包含 SQLite 迁移、全文索引、艺人和相关专辑查询 |
+| 数据获取 | [src/providers/](src/providers/) 对接上游站点，[src/sync.rs](src/sync.rs) 负责全量同步，[src/sync/](src/sync/) 包含增量更新和 VocaDB 导入 |
+| 歌词与实体发行 | [src/lyrics/](src/lyrics/) 处理歌词同步和 LRC，[src/releases/](src/releases/) 处理版次与商店匹配 |
+| HTTP 服务 | [src/server.rs](src/server.rs) 分发请求，[src/server/](src/server/) 处理曲库详情和流媒体查询 |
+| 网页入口 | [ui/src/App.tsx](ui/src/App.tsx) 切换页面，[ui/src/api.ts](ui/src/api.ts) 请求后端数据 |
+| 页面与控件 | [views/](ui/src/views/) 包含曲库、归档、别名和设置页面，[components/](ui/src/components/) 提供通用控件 |
+| 详情与动画 | [details/](ui/src/details/) 包含专辑详情、艺人资料、社团时间线、相关专辑和封面动画 |
+| 离线补录 | [data_enrichment/](data_enrichment/README.md) 包含三站专辑补抓、Bangumi 归档处理和 MusicBrainz 导入 |
+| 容器部署 | [docker-compose.yml](docker-compose.yml) 定义服务，[docker/](docker/README.md) 包含调度器、歌词任务和部署说明 |
+| 测试 | [Rust 集成测试](tests/)、[网页测试](ui/test/)、[补录测试](data_enrichment/tests/)、[容器任务测试](docker/tests/) |
+
+### 本地数据与构建产物
+
+- Rust CLI 默认使用 `data/cache.db`，Compose 也将这份库挂载到容器。
+  歌词任务将原始记录和断点保存在 `data/lyrics/progress.db`。
+- Python 补录工具默认从 `datadb/cache.db` 读取专辑编号，将缓存和导出结果写入 `data/enrichment/`。
+  `datadb/` 还可能包含上游归档和历史备份。
+- `data/structured/cache.db` 和 `data/physical/cache.db` 是可选的本地验证副本，使用时通过 `--cache-db` 显式指定。
+- `target/` 存放 Rust 构建产物，`ui/dist/` 存放默认网页构建，`dist/pages/` 存放上述 Pages 命令的输出。
 
 ## 开发与测试
 
@@ -127,6 +158,10 @@ cargo test
 npm --prefix ui ci
 npm --prefix ui run build
 node --test ui/test/*.test.mjs
+
+# 补录和容器任务的离线测试
+python3 -B -m unittest discover -s data_enrichment/tests -t .
+python3 -B -m unittest discover -s docker -p 'test_*.py'
 ```
 
 ## 许可证

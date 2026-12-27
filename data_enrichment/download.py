@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import math
+import os
 import ssl
 import time
 import zlib
@@ -95,9 +96,13 @@ class AlbumClient:
     ) -> None:
         if not math.isfinite(delay) or delay < 0:
             raise ValueError("请求间隔应为非负有限秒数")
+        host = HOSTS[provider]
+        proxy = os.environ.get("CATALOG_PROXY")
         self._connection = http.client.HTTPSConnection(
-            HOSTS[provider], timeout=_TIMEOUT
+            proxy if proxy is not None else host, timeout=_TIMEOUT
         )
+        if proxy is not None:
+            self._connection.set_tunnel(host, 443)
         self._stop = stop if stop is not None else Event()
         self._delay = delay
         self._next_start = 0.0

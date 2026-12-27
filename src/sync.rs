@@ -1,4 +1,6 @@
+pub mod incremental;
 mod voca;
+pub mod vocadb_import;
 
 use crate::cache::{
     AlbumDetails, CatalogAlbumInput, CatalogTrackInput, MetadataCache, SyncCursorRecord,

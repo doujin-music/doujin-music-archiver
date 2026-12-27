@@ -1,4 +1,4 @@
-//! Local, read-only queries for the Android album detail screen.
+//! Local, read-only queries for the album detail screens.
 
 use super::{
     album_sort, write_json_error, write_response, AlbumPageRequest, MetadataCache, MAX_SEARCH_CHARS,
@@ -63,6 +63,14 @@ pub(super) fn artist(stream: &mut impl Write, path: &Path, query: &Query) -> Res
             },
         )
     });
+    respond(stream, result)
+}
+
+pub(super) fn related(stream: &mut impl Write, path: &Path, query: &Query) -> Result<()> {
+    let (Some(provider), Some(id)) = (field(query, "provider"), field(query, "album_id")) else {
+        return write_json_error(stream, 400, "请提供有效的 provider 和 album_id");
+    };
+    let result = MetadataCache::open(path).and_then(|cache| cache.related_albums(provider, id));
     respond(stream, result)
 }
 

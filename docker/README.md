@@ -13,6 +13,7 @@ Docker 按 `unless-stopped` 重启容器。
 | `android-http` | Android 默认 HTTP 入口 | 无曲库和密钥挂载，只允许读取专辑、分轨、作者、歌词和实体发行资料 |
 | `android-https` | 保留原 HTTPS 来源 IP 限制 | 只读挂载现有网关证书和对应私钥，不挂载 CA 私钥 |
 | `scheduler` | 北京时间中午同步四站并维护，空闲时连续补录实体发行资料 | 挂载 `data/`，只读使用 `datadb/bangumi_archive_latest.zip` |
+| `musicbrainz` | 可选，每天北京时间 04:35 从已提交的序号继续同步 | 挂载曲库、增量包缓存和独立的只读令牌目录 |
 | `lyrics-worker` | 常驻同步三站歌曲页和歌词 | 歌词归档与断点在 `data/lyrics/progress.db`，已关联的分轨写入 `data/cache.db` |
 | `vocadb`、`touhoudb`、`utaitedb` | 各自校验缓存、续抓缺失专辑、完成后每 6 小时复查 | 只读挂载编号快照，仅可写入各自的 `data/enrichment/cache/<站点>/` |
 
@@ -21,6 +22,7 @@ Docker 按 `unless-stopped` 重启容器。
 该入口保持 HTTP，转发的搜索内容未经 TLS 加密。
 HTTPS 入口用桥接网络发布到指定局域网地址的 18787 端口。
 两个入口的只读白名单仅包含 `GET /api/catalog`、`GET /api/catalog/tracks`、`GET /api/catalog/artist`、`GET /api/catalog/lyrics` 和 `GET /api/catalog/releases`。
+发布相关专辑功能时，先更新 API 二进制并在只读网关单独放行 `GET /api/catalog/related`，验证成功后再发布前端。
 管理接口请在服务器通过 `127.0.0.1:8787` 使用。
 
 调度器按 TouhouDB、UtaiteDB、VocaDB、Bangumi 的顺序进行增量同步。
@@ -32,6 +34,46 @@ HTTPS 入口用桥接网络发布到指定局域网地址的 18787 端口。
 之后停机错过多个时段时，只补最近一轮。
 启动和每轮调度结束时，调度器读取 SQLite 并原子替换 `data/enrichment/ids/<站点>.json`。
 专辑补抓容器不接触线上数据库，抓取详情单独保存，见[补录说明](../data_enrichment/README.md)。
+
+## MusicBrainz 增量更新
+
+先按[快照导入说明](../data_enrichment/README.md#musicbrainz-日本相关发行)准备含有唯一 `mb_import` 记录的 `data/cache.db`。
+迁移已有曲库时保留 `mb_delta`，不要重复导入快照。
+同一曲库只运行一个增量任务。
+
+将 MetaBrainz 令牌保存为项目目录外的 `../doujin-secrets/musicbrainz/metabrainz.token`。
+目录和文件由容器用户 UID 1000 所有，权限分别为 `0700` 和 `0600`。
+如需改变位置，用 `MUSICBRAINZ_SECRETS_DIR` 指定专用目录。
+容器只读挂载这个目录，令牌值不进入 Compose 文件、命令参数或镜像。
+
+在已有 API 和运行镜像的部署目录执行以下命令。
+
+```sh
+docker compose --profile musicbrainz config -q
+docker compose --profile musicbrainz up -d --no-deps --no-build musicbrainz
+docker compose --profile musicbrainz logs --tail 20 musicbrainz
+```
+
+首次启动补跑最近一次到点的任务，重启后通过 `data/musicbrainz/worker.last` 判断是否需要补跑。
+缺少令牌时每分钟检查一次，收到 HTTP 401 或 403 后会等待凭据更新。
+临时失败间隔 15 分钟重试，每个调度日最多尝试三次，每次最多两小时。
+调度日记录与数据断点分别保存，实际提交进度以曲库的 `mb_delta.sequence` 为准。
+下载缓存位于 `data/musicbrainz/packets/`，写库时与其他任务共用 `data/catalog-sync.lock`。
+完成后通过宿主机回环地址的 API 刷新检索索引。
+
+## 抓取任务使用宿主机代理
+
+Linux 宿主机需先启动 Clash Verge，确保 HTTP 混合代理在 `127.0.0.1:7891` 可用，无需开启 TUN 或桌面系统代理。
+`scheduler`、`lyrics-worker`、`musicbrainz`、`vocadb`、`touhoudb` 和 `utaitedb` 使用宿主网络，可访问宿主机的回环服务，不对外监听端口。
+这些任务保留只读根文件系统、非特权用户和能力限制。
+API 和 Android 网关不使用这组代理设置。
+
+默认使用 `127.0.0.1:7891`，可在 Compose 的 `.env` 用 `CATALOG_PROXY=主机:端口` 覆盖，无需填写协议。
+调度器内的 Rust 和 curl 使用 `HTTPS_PROXY`、`http_proxy`，回环请求通过 `NO_PROXY` 排除。
+Python 歌词、专辑和 MusicBrainz 客户端使用 `CATALOG_PROXY` 建立 HTTP CONNECT 隧道，并校验目标站点 TLS 证书。
+在容器外未设置此变量时，Python 客户端沿用直连方式。
+宿主代理不可用时抓取会失败，任务保留原重试和断点策略。
+修改代理地址后需重建抓取容器，切换 Clash 节点则无需重建。
 
 ## 连续补录实体发行资料
 

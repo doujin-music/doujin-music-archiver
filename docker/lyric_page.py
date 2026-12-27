@@ -3,6 +3,7 @@
 import http.client
 import json
 import math
+import os
 import re
 import time
 from contextlib import closing
@@ -276,10 +277,16 @@ def _read(response: http.client.HTTPResponse) -> bytes:
 
 def _fetch_json(provider: str, path: str) -> object:
     headers = {"Accept": "application/json", "User-Agent": _USER_AGENT}
+    host = _HOSTS[provider]
+    proxy = os.environ.get("CATALOG_PROXY")
     try:
         with closing(
-            http.client.HTTPSConnection(_HOSTS[provider], timeout=_TIMEOUT)
+            http.client.HTTPSConnection(
+                proxy if proxy is not None else host, timeout=_TIMEOUT
+            )
         ) as connection:
+            if proxy is not None:
+                connection.set_tunnel(host, 443)
             connection.request("GET", path, headers=headers)
             with connection.getresponse() as response:
                 raw = _read(response)

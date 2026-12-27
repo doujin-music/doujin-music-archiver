@@ -1,5 +1,6 @@
 pub mod artist;
 mod metadata;
+pub mod related;
 mod search;
 
 use metadata::load_album_credits;

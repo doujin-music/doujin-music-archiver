@@ -6,10 +6,13 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Final
 from unittest.mock import call, patch
 
 import lyrics_worker as worker
 from lyric_page import FetchError, Page, Song, SongFailure
+
+_DOCKER_DIR: Final = Path(__file__).resolve().parents[1]
 
 
 class LyricsWorkerTests(unittest.TestCase):
@@ -43,7 +46,7 @@ class LyricsWorkerTests(unittest.TestCase):
         """A parser fix must not release a provider's HTTP cooldown."""
         with closing(sqlite3.connect(":memory:")) as state:
             for name in ("lyrics_v1.sql", "lyrics_v2.sql"):
-                state.executescript(Path(__file__).with_name(name).read_text())
+                state.executescript((_DOCKER_DIR / name).read_text(encoding="utf-8"))
             with state:
                 state.executemany(
                     """INSERT INTO progress(
@@ -161,7 +164,7 @@ class LyricsWorkerTests(unittest.TestCase):
     def test_migrate_legacy_offsets_only_once_and_keep_lyrics(self) -> None:
         """Keep the old catalog, cooldown and offsets across a filtered restart."""
         path = self.directory / "old.db"
-        script = Path(__file__).with_name("lyrics_v1.sql")
+        script = _DOCKER_DIR / "lyrics_v1.sql"
         with closing(sqlite3.connect(path)) as state:
             state.executescript(script.read_text(encoding="utf-8"))
             with state:

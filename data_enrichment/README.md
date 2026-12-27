@@ -5,6 +5,103 @@
 作曲、编曲、作词和演唱等分工单独导出，保留来源角色与人员编号。
 本机命令不改表结构，不部署到服务器，也不下载音频和歌词正文。
 
+## MusicBrainz 日本相关发行
+
+这组命令使用服务器筛选好的快照，单独运行，不依赖三站补抓。
+范围包括日本相关艺人的发行和在日本发行的唱片，也包含海外艺人的日本版。
+先用 SQLite 在线备份接口将运行中的 `data/cache.db` 备份为独立的 `before.db`，不要直接复制正在写入的主文件。
+下面以首批快照为例，`RUN` 指向包含备份的新工作目录，`APP` 指向服务器已有的 Rust 可执行文件。
+
+```sh
+INPUT="$HOME/music_data/japan/20261219-001001"
+RUN="$HOME/music_data/imports/20261219-001001"
+APP="$PWD/doujin-music-archiver"
+python3.12 -B -m data_enrichment.musicbrainz.stage "$INPUT" "$RUN/entities.db"
+python3.12 -B -m data_enrichment.musicbrainz.stage "$INPUT" "$RUN/releases.db" \
+  --catalog "$RUN/before.db"
+python3.12 -B -m data_enrichment.musicbrainz.merge "$RUN/before.db" "$RUN" \
+  "$RUN/candidate.db" --sequence 191353
+"$APP" --cache-db "$RUN/candidate.db" backfill --index
+```
+
+每次处理新快照要换用新目录，并核对四个原始包内的 `REPLICATION_SEQUENCE` 一致。
+中间库和候选库均须使用未占用的文件名。
+流式读取 JSONL 压缩包时，程序会核对清单数量和每行发行编号。
+候选库沿用目录版本 4 和搜索版本 2，独立的 `mb_import` 表保存快照及序号。
+同一快照和序号重复导入不会增加记录，已有其他快照时程序会拒绝全量覆盖。
+
+- 同一发行组内，碟号、曲序和每首录音的 MBID 都一致才共用一个目录项。
+  有加曲、换录音、换顺序或缺少分轨时分别保留。
+- 与旧库比对时，要求专辑标题和完整分轨吻合，并用条码、品番或明确的艺人加完整日期确认。
+  曲名比对统一引号字形和括号旁的空格，保留版本名称，允许曲名末尾出现分轨艺人栏里相同的合作署名。
+  没有足够证据时保留独立记录，不改旧专辑、歌词或来源编号。
+- `mb_release` 保留每个发行 MBID、筛选依据、内容指纹、匹配原因和最终目录键。
+  合并的不同版次在这里保留各自的原始曲目编号和署名，目录搜索只索引主条目。
+  新分轨的 `source_track_id` 是分轨 MBID，`song_id` 是录音 MBID。
+  通过 `mb_performance`、`mb_work` 和 `mb_writer` 可查录音关联的作品和创作人员。
+
+上线前需核对旧记录、外键、数据库完整性、搜索索引和接口。
+`backfill --index` 也会从已有歌曲补缺失时长，应检查其输出。
+切换时暂停使用该库的 API、调度器和歌词进程，确认线上数据仍与基准备份一致，保留旧库和相关日志文件用于回滚。
+有新写入时先重新同步差异，不能用旧副本直接覆盖。
+
+### 增量更新
+
+[Docker 增量任务](../docker/README.md#musicbrainz-增量更新)每天北京时间 04:35 运行，停机错过的任务会在恢复后补跑。
+任务按 [MetaBrainz API](https://metabrainz.org/api/) 的小时序号追赶，处理艺人、发行组、发行和作品四类 JSON 包。
+旧唱片也可能被补录或更正，不能仅按发行日期增量抓取。
+
+容器使用 `--interface default`，通过 `CATALOG_PROXY` 指定的 HTTP CONNECT 代理访问官方 HTTPS 接口。
+令牌文件挂载到 `/run/secrets/metabrainz.token`。
+在容器外运行时，未设置 `CATALOG_PROXY` 的默认路由直接访问接口。
+在 Linux 上显式指定网卡时需要 `ip` 和 `dig`，HTTPS 和 DNS 都绑定该网卡。
+下载的压缩包按序号保留在缓存中，中断后复用，不展开为完整数据文件。
+
+#### 同步与恢复
+
+首轮从 `mb_import.sequence + 1` 开始，之后从最后一个连续提交的 `mb_delta.sequence + 1` 续跑。
+下载后核对压缩流、包内序号、实体名、数据库和 JSON 格式版本。
+某个实体类型没有变化时可能没有对应的包。
+程序会再次确认 404，并等待后续完整时段来确认缺少的类型。
+官方最新序号可能先于 JSON 文件发布，此时只处理已就绪的部分。
+中间缺失整小时会停止，不跨过缺口。
+
+每批最多六小时，同一实体只保留该批的最后一次修订。
+沿用全量筛选和去重逻辑，已发布的目录编号保持稳定。
+写库时与调度器和歌词任务共用 `data/catalog-sync.lock`。
+数据、复核记录、搜索待更新队列和本批断点在同一个 SQLite 事务中提交。
+若搜索刷新失败，下一次启动会先通过本机曲库 API 处理待更新队列。
+临时网络错误会退避重试，HTTP 401 或 403 会让本轮同步以退出码 78 结束。
+检查容器日志时可区分下载进度、已提交批次和搜索索引刷新。
+
+在曲库副本上测试时指定 `--indexer` 和可选的 `--through` 截止序号。
+例如在部署目录下运行以下命令，`COPY` 指向单独的 SQLite 备份，`APP` 指向服务器的 Rust 程序。
+
+```sh
+python3.12 -B -m data_enrichment.musicbrainz.sync \
+  --catalog "$COPY" --indexer "$APP" \
+  --cache "$HOME/music_data/incremental/packets" \
+  --token-file "$HOME/.config/doujin-music-archiver/metabrainz.token" \
+  --interface default
+```
+
+#### 复核和全量对账
+
+`mb_review` 保留有冲突的实体原文和原因，例如需要拆分的版本、可能被删除的记录或艺人地区变更。
+程序不会按一个包中未出现某条记录推断其已删除。
+地区变动可能影响未包含在当批的旧发行，录音和艺人间接关联也可能有延迟。
+定期用完整快照对账可发现这些遗漏，目前没有启用自动全量重下。
+
+先把下一次完整快照的发行记录处理为新的 `releases.db`，再只读预览差异。
+
+```sh
+python3.12 -B -m data_enrichment.musicbrainz.diff data/cache.db "$NEXT/releases.db"
+```
+
+预览仅比较发行 MBID 和入库字段的指纹，分别报告新增、变更、未变和待复核的缺失记录。
+艺人、发行组和作品自身的改动需另行核对。
+不要用单小时的变化包做完整快照差异比较，也不要按发行日期判断增量，旧唱片会有后补和更正。
+
 ## 服务器三站补抓
 
 服务器使用 [Docker Compose](../docker/README.md) 分别运行 VocaDB、TouhouDB 和 UtaiteDB 补抓。

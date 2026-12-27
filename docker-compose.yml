@@ -15,9 +15,18 @@ x-base: &base
       max-size: "10m"
       max-file: "3"
 
-x-worker: &worker
+x-job: &job
   <<: *base
-  networks: [jobs]
+  # The host proxy is reachable on loopback, not from the Docker bridge.
+  network_mode: host
+  environment:
+    CATALOG_PROXY: "${CATALOG_PROXY:-127.0.0.1:7891}"
+    HTTPS_PROXY: &proxy "http://${CATALOG_PROXY:-127.0.0.1:7891}"
+    http_proxy: *proxy
+    NO_PROXY: "localhost,127.0.0.1,::1"
+
+x-worker: &worker
+  <<: *job
   depends_on:
     scheduler:
       condition: service_healthy
@@ -79,9 +88,8 @@ services:
       - ${HOME}/.config/doujin-music-archiver/private-catalog/public.key:/tls/public.key:ro
 
   scheduler:
-    <<: *base
+    <<: *job
     build: ./docker
-    networks: [jobs]
     command: ["python3", "-B", "-u", "/app/docker/scheduler.py"]
     volumes:
       - ./docker:/app/docker:ro
@@ -100,9 +108,29 @@ services:
       timeout: 5s
       retries: 3
 
-  lyrics-worker:
+  musicbrainz:
     <<: *base
-    networks: [jobs]
+    profiles: [musicbrainz]
+    # Refresh the search index via the API on host loopback.
+    network_mode: host
+    depends_on: *needs-api
+    environment:
+      CATALOG_PROXY: "${CATALOG_PROXY:-127.0.0.1:7891}"
+      SQLITE_TMPDIR: /app/data/musicbrainz
+    command: ["python3", "-B", "-u", "/app/docker/musicbrainz_worker.py"]
+    volumes:
+      - ./docker:/app/docker:ro
+      - ./data_enrichment:/app/data_enrichment:ro
+      - ./data:/app/data
+      - type: bind
+        source: ${MUSICBRAINZ_SECRETS_DIR:-../doujin-secrets/musicbrainz}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+
+  lyrics-worker:
+    <<: *job
     depends_on:
       scheduler:
         condition: service_healthy
@@ -143,4 +171,3 @@ services:
 
 networks:
   catalog: {}
-  jobs: {}

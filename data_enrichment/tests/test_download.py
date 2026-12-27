@@ -3,6 +3,7 @@
 import gzip
 import http.client
 import io
+import os
 import ssl
 import unittest
 from threading import Event
@@ -32,6 +33,8 @@ class DownloadTests(unittest.TestCase):
     """Check transport limits, retries and failures."""
 
     def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("CATALOG_PROXY", None)
         self.https = self.enterContext(patch("http.client.HTTPSConnection"))
         self.conn = self.https.return_value
         self.enterContext(
@@ -40,6 +43,16 @@ class DownloadTests(unittest.TestCase):
         self.stop = Mock(spec=Event)
         self.stop.wait.return_value = False
         self.client = self.enterContext(AlbumClient("touhoudb", 0.5, stop=self.stop))
+
+    def test_proxy_tunnels_to_album_provider(self) -> None:
+        """Use the original album host as the TLS destination."""
+        os.environ["CATALOG_PROXY"] = "127.0.0.1:7891"
+        self.https.reset_mock()
+        self.conn.getresponse.return_value = _response()
+        with AlbumClient("utaitedb", 0) as client:
+            self.assertEqual(client.fetch("42")["id"], 42)
+        self.https.assert_called_once_with("127.0.0.1:7891", timeout=20)
+        self.conn.set_tunnel.assert_called_once_with("utaitedb.net", 443)
 
     def test_requests_song_credits_reuses_connection_and_spaces_starts(self) -> None:
         self.conn.getresponse.side_effect = [

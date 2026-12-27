@@ -1,6 +1,7 @@
 """Offline checks for VocaDB-family lyric requests and conversion."""
 
 import json
+import os
 import ssl
 import unittest
 from email.message import Message
@@ -15,6 +16,8 @@ class LyricPageTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Use a fresh mock HTTPS response for each test."""
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("CATALOG_PROXY", None)
         self.https = self.enterContext(patch("lyric_page.http.client.HTTPSConnection"))
         self.connection = self.https.return_value
         self.response: MagicMock = (
@@ -28,6 +31,15 @@ class LyricPageTests(unittest.TestCase):
     def _fetch(self, payload: object, start: int = 0) -> Page:
         self.response.read.return_value = json.dumps(payload).encode()
         return fetch_page("vocadb", start)
+
+    def test_proxy_connect_failure_does_not_retry_directly(self) -> None:
+        """Keep the HTTPS origin even when the proxy is unavailable."""
+        os.environ["CATALOG_PROXY"] = "127.0.0.1:7891"
+        self.connection.request.side_effect = ConnectionRefusedError
+        with self.assertRaises(FetchError):
+            fetch_page("vocadb", 0)
+        self.https.assert_called_once_with("127.0.0.1:7891", timeout=20)
+        self.connection.set_tunnel.assert_called_once_with("vocadb.net", 443)
 
     def test_fetch_preserves_body_and_attribution(self) -> None:
         """Use later originals and retain multilingual codes."""

@@ -12,7 +12,7 @@ import lyric_catalog
 from lyric_catalog import archive_page, initialize_archive, publish_page, replay_missing
 from lyric_page import Page, Song, Version
 
-_MIGRATIONS: Final = Path(__file__).resolve().parents[1] / "src" / "cache" / "metadata"
+_MIGRATIONS: Final = Path(__file__).resolve().parents[2] / "src" / "cache" / "metadata"
 _ORIGINAL: Final = Version(2**64 - 1, "ja", "original", "source A", "一")
 _TRANSLATION: Final = Version(2, "en", "translation", "source B", "one")
 _PAGE: Final = Page(
