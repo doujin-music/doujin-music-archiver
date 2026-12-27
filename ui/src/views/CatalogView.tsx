@@ -44,6 +44,8 @@ interface Props extends ViewOptions, CreditFilterProps {
   onPageChange: (nextOffset: number) => void;
   onSelectAlbum: (album: CatalogAlbumRow, origin?: HTMLElement) => void;
   onSelectCircle: (circle: CircleSource) => void;
+  /** Clear keyword, credits, and provider together (phone filter chips). */
+  onClearFilters: () => void;
 }
 
 const SORT_OPTIONS: readonly { value: CatalogSort; label: string }[] = [
@@ -181,6 +183,7 @@ export function CatalogView({
   onPageChange,
   onSelectAlbum,
   onSelectCircle,
+  onClearFilters,
 }: Props) {
   const hasRunningCursor = syncCursors.some(
     (c) => c.status === "running" || c.status === "downloading_archive",
@@ -207,30 +210,62 @@ export function CatalogView({
         : [...current.artist, ...presets.artist],
     };
   }, [page.items, scoped, presets, hasCircle, hasArtist]);
+  const mobileCount = loading
+    ? "搜索中…"
+    : "共 " +
+      page.total.toLocaleString() +
+      " 张 · " +
+      (provider ? providerLabel(provider) : "全部");
+  const activeFilters: { label: string; clear: () => void }[] = [];
+  if (provider) {
+    activeFilters.push({
+      label: "来源: " + providerLabel(provider),
+      clear: () => onProviderChange(""),
+    });
+  }
+  if (hasCircle) {
+    activeFilters.push({
+      label: "社团: " + credits.circle.trim(),
+      clear: () => onCreditsChange({ ...credits, circle: "" }),
+    });
+  }
+  if (hasArtist) {
+    activeFilters.push({
+      label: "作者: " + credits.artist.trim(),
+      clear: () => onCreditsChange({ ...credits, artist: "" }),
+    });
+  }
+  const sortSelect = (className: string) => (
+    <select
+      aria-label="作品排序"
+      className={className}
+      value={sort}
+      onChange={(event) => {
+        const selected = SORT_OPTIONS[event.currentTarget.selectedIndex];
+        if (selected) onSortChange(selected.value);
+      }}
+    >
+      {SORT_OPTIONS.map(({ value, label }) => (
+        <option key={value} value={value}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
 
   return (
-    <>
+    <div className="catalog-layout">
       <PageHeading
         title="全量曲库"
         count={failed ? "" : count}
+        mobileCount={failed ? "" : mobileCount}
         view={{ viewMode, onViewModeChange }}
-      />
+      >
+        {sortSelect("sort-select sort-select-mobile")}
+      </PageHeading>
       <div className="filter-strip">
         <SourceFilter value={provider} onChange={onProviderChange} />
-        <select
-          aria-label="作品排序"
-          value={sort}
-          onChange={(event) => {
-            const selected = SORT_OPTIONS[event.currentTarget.selectedIndex];
-            if (selected) onSortChange(selected.value);
-          }}
-        >
-          {SORT_OPTIONS.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+        {sortSelect("sort-select sort-select-desktop")}
         <CreditInputs
           credits={credits}
           artistLabel="作者"
@@ -241,18 +276,42 @@ export function CatalogView({
           }}
           onCreditsChange={onCreditsChange}
         />
+        <ActionButton
+          type="button"
+          className="filter-clear"
+          onClick={onClearFilters}
+        >
+          清空
+        </ActionButton>
         {!CATALOG_ONLY && (
           <ActionButton
             type="button"
             disabled={!summary}
             aria-expanded={expanded}
-            className={expanded ? "active" : undefined}
+            className={
+              expanded ? "catalog-stats-toggle active" : "catalog-stats-toggle"
+            }
             onClick={() => setShowSync(!expanded)}
           >
             曲库统计与同步{hasRunningCursor ? " · 同步中" : ""}
           </ActionButton>
         )}
       </div>
+      {activeFilters.length > 0 && (
+        <div className="active-filters">
+          {activeFilters.map(({ label, clear }) => (
+            <button
+              type="button"
+              key={label}
+              className="active-filter-tag"
+              aria-label={"移除筛选 " + label}
+              onClick={clear}
+            >
+              {label} <span aria-hidden="true">×</span>
+            </button>
+          ))}
+        </div>
+      )}
       {expanded && summary && (
         <div className="catalog-stats">
           <div className="kpis">
@@ -444,6 +503,8 @@ export function CatalogView({
                     {providerLabel(album.provider)}
                   </span>
                 }
+                coverBadge={album.track_count + " 首"}
+                date={album.release_date || (sort ? "日期未知" : null)}
                 tags={[
                   album.track_count + " 轨",
                   album.event_name,
@@ -460,6 +521,6 @@ export function CatalogView({
         </div>
       )}
       {!loading && <Pagination page={page} onPageChange={onPageChange} />}
-    </>
+    </div>
   );
 }

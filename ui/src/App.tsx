@@ -19,7 +19,12 @@ import { CheckpointsView } from "./views/CheckpointsView";
 import { Icon } from "./components/Icon";
 import type { ViewOptions } from "./components/LibraryControls";
 import { ActionButton } from "./components/MotionControls";
-import { Sidebar, ThemeToggle, useDisplayFlag } from "./components/Navigation";
+import {
+  Sidebar,
+  ThemeToggle,
+  useDisplayFlag,
+  useMobileLayout,
+} from "./components/Navigation";
 import { RightDrawer } from "./details/RightDrawer";
 import { textLanguage } from "./language";
 import type {
@@ -61,6 +66,7 @@ const SEARCH_HINTS: Record<ActiveTab, string> = {
 /** Archive console with persistent navigation and detail views. */
 export function App() {
   const reduceMotion = useReducedMotion();
+  const mobile = useMobileLayout();
   const [sidebarHidden, setSidebarHidden] = useDisplayFlag("sidebar-hidden");
   const [tableView, setTableView] = useDisplayFlag("table-view");
   const mainRef = useRef<HTMLElement>(null);
@@ -439,6 +445,14 @@ export function App() {
     setDrawer(null);
   }
 
+  function clearCatalogFilters(): void {
+    setKeyword("");
+    setCatalogCredits(EMPTY_CREDITS);
+    setCatProvider("");
+    search("", EMPTY_CREDITS);
+    setDrawer(null);
+  }
+
   function showCredit(field: keyof CreditFilters, name: string): void {
     const inCatalog = activeTab === "catalog";
     const credits = {
@@ -487,7 +501,7 @@ export function App() {
             {!CATALOG_ONLY && (
               <ActionButton
                 type="button"
-                className="icon-button"
+                className="icon-button topbar-menu"
                 aria-label={sidebarLabel}
                 title={sidebarLabel}
                 aria-controls="library-sidebar"
@@ -511,7 +525,11 @@ export function App() {
                 lang={textLanguage(keyword)}
                 value={keyword}
                 onChange={(event) => setKeyword(event.target.value)}
-                placeholder={SEARCH_HINTS[activeTab]}
+                placeholder={
+                  mobile && activeTab === "catalog"
+                    ? "专辑、曲目、原曲…"
+                    : SEARCH_HINTS[activeTab]
+                }
                 aria-label="搜索"
                 autoComplete="off"
                 aria-keyshortcuts="/ Control+k Meta+k"
@@ -669,6 +687,7 @@ export function App() {
                   setCatOffset(0);
                 }}
                 onPageChange={setCatOffset}
+                onClearFilters={clearCatalogFilters}
                 onSelectAlbum={(album, origin) =>
                   setDrawer({ kind: "catalog", album, origin })
                 }

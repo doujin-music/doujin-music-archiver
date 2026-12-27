@@ -8,6 +8,7 @@ import type { CreditFilters, ViewMode } from "../types";
 import { CreditInput } from "./CreditInput";
 import { Icon } from "./Icon";
 import { ActionButton, SelectionHighlight } from "./MotionControls";
+import { useMobileLayout } from "./Navigation";
 import "./library.css";
 
 export interface ViewOptions {
@@ -31,42 +32,64 @@ const VIEW_MODES = [
   { mode: "table", label: "紧凑表格", icon: "list" },
 ] as const;
 
+/** Switch between the cover grid and the compact table. */
+export function ViewToggle({ viewMode, onViewModeChange }: ViewOptions) {
+  return (
+    <div className="view-toggle" role="group" aria-label="显示方式">
+      {VIEW_MODES.map(({ mode, label, icon }) => (
+        <ActionButton
+          type="button"
+          className="icon-button"
+          key={mode}
+          title={label}
+          aria-label={label}
+          aria-pressed={viewMode === mode}
+          onClick={() => onViewModeChange(mode)}
+        >
+          {viewMode === mode && <SelectionHighlight group="view-mode" />}
+          <Icon name={icon} />
+        </ActionButton>
+      ))}
+    </div>
+  );
+}
+
 /** Show the result count and optional grid and table controls. */
 export function PageHeading({
   title,
   count,
+  mobileCount,
   view,
+  children,
 }: {
   title: string;
   count: string;
+  /** Compact count shown instead of `count` in the phone layout. */
+  mobileCount?: string;
   view?: ViewOptions;
+  /** Extra controls placed before the view toggle (phone count row). */
+  children?: ReactNode;
 }) {
   return (
     <div className="page-heading">
       <div>
         <h1>{title}</h1>
-        <span className="page-count" aria-live="polite">
+        <span
+          className={mobileCount ? "page-count count-desktop" : "page-count"}
+          aria-live="polite"
+        >
           {count}
         </span>
+        {mobileCount !== undefined && (
+          <span className="page-count count-mobile" aria-live="polite">
+            {mobileCount}
+          </span>
+        )}
       </div>
-      {view && (
-        <div className="view-toggle" role="group" aria-label="显示方式">
-          {VIEW_MODES.map(({ mode, label, icon }) => (
-            <ActionButton
-              type="button"
-              className="icon-button"
-              key={mode}
-              title={label}
-              aria-label={label}
-              aria-pressed={view.viewMode === mode}
-              onClick={() => view.onViewModeChange(mode)}
-            >
-              {view.viewMode === mode && (
-                <SelectionHighlight group="view-mode" />
-              )}
-              <Icon name={icon} />
-            </ActionButton>
-          ))}
+      {(children || view) && (
+        <div className="page-heading-actions">
+          {children}
+          {view && <ViewToggle {...view} />}
         </div>
       )}
     </div>
@@ -100,6 +123,8 @@ export function AlbumCard({
   creator,
   number,
   badge,
+  coverBadge,
+  date,
   tags,
   children,
   selected,
@@ -111,6 +136,10 @@ export function AlbumCard({
   creator?: string | null;
   number?: string | null;
   badge: ReactNode;
+  /** Small overlay at the cover's bottom-right (phone layout). */
+  coverBadge?: ReactNode;
+  /** Release date line shown under the creator in the phone layout. */
+  date?: string | null;
   tags: readonly (string | null | undefined)[];
   children?: ReactNode;
   selected: boolean;
@@ -150,6 +179,7 @@ export function AlbumCard({
         <span className="cover-open">
           <Icon name="right" />
         </span>
+        {coverBadge && <span className="cover-badge">{coverBadge}</span>}
       </span>
       <span className="work-card-body">
         <span className="work-card-kicker">
@@ -175,6 +205,7 @@ export function AlbumCard({
             {creator}
           </span>
         )}
+        {date && <span className="work-card-date">{date}</span>}
         {children && <span id={descriptionId}>{children}</span>}
         <span className="work-card-tags">
           {tags.map(
@@ -256,13 +287,15 @@ export function SourceFilter({
   onChange: (provider: string) => void;
   includeManual?: boolean;
 }) {
+  const mobile = useMobileLayout();
   return (
     <select
       aria-label="数据源"
+      className={value ? "source-filter active" : "source-filter"}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     >
-      <option value="">全部数据源</option>
+      <option value="">{mobile ? "来源" : "全部数据源"}</option>
       {includeManual && <option value="manual">手动钉选</option>}
       {Array.from(PROVIDERS, ([id, label]) => (
         <option key={id} value={id}>
@@ -294,6 +327,9 @@ export function Pagination({
       >
         <Icon name="left" /> 上一页
       </ActionButton>
+      <span className="pagination-status" aria-live="polite">
+        {current.toLocaleString()} / {Math.max(1, pages).toLocaleString()}
+      </span>
       <form
         onSubmit={(event) => {
           event.preventDefault();
