@@ -1,5 +1,9 @@
 //! Local, read-only queries for the album detail screens.
 
+mod biography;
+#[cfg(test)]
+mod tests;
+
 use super::{
     album_sort, write_json_error, write_response, AlbumPageRequest, MetadataCache, MAX_SEARCH_CHARS,
 };
@@ -51,7 +55,7 @@ pub(super) fn artist(stream: &mut impl Write, path: &Path, query: &Query) -> Res
         Ok(sort) => sort,
         Err(message) => return write_json_error(stream, 400, message),
     };
-    let result = MetadataCache::open(path).and_then(|cache| {
+    let mut result = MetadataCache::open(path).and_then(|cache| {
         cache.artist_page(
             provider,
             id,
@@ -63,6 +67,11 @@ pub(super) fn artist(stream: &mut impl Write, path: &Path, query: &Query) -> Res
             },
         )
     });
+    if let Ok(Some(page)) = &mut result {
+        if let Err(error) = biography::supplement(path, &mut page.artist) {
+            eprintln!("Warning: optional artist biography unavailable: {error:#}");
+        }
+    }
     respond(stream, result)
 }
 

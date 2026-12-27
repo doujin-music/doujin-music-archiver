@@ -344,6 +344,10 @@ export interface ArtistPage extends PagedResponse<CatalogAlbumRow> {
     image_url?: string | null;
     source_url?: string | null;
     description?: string | null;
+    description_url?: string | null;
+    description_language?: string | null;
+    description_fetched_at?: number | null;
+    disambiguation?: string | null;
   };
   roles: { role: string; album_count: number }[];
 }

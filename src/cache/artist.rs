@@ -23,6 +23,18 @@ pub struct CatalogArtist {
     pub image_url: Option<String>,
     pub description: Option<String>,
     pub source_url: Option<String>,
+    /// Origin of a supplemental biography, distinct from the artist page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_url: Option<String>,
+    /// Language of a Wikipedia introduction, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_language: Option<String>,
+    /// Time the biography was retrieved, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_fetched_at: Option<i64>,
+    /// Original MusicBrainz note when a biography is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
 }
 
 /// Number of distinct albums on which the artist has this role.
@@ -90,6 +102,10 @@ impl MetadataCache {
                         image_url: row.get(4)?,
                         description: row.get(5)?,
                         source_url: row.get(6)?,
+                        description_url: None,
+                        description_language: None,
+                        description_fetched_at: None,
+                        disambiguation: None,
                     })
                 },
             )

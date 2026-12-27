@@ -15,6 +15,7 @@ Docker 按 `unless-stopped` 重启容器。
 | `scheduler` | 北京时间中午同步四站并维护，空闲时连续补录实体发行资料 | 挂载 `data/`，只读使用 `datadb/bangumi_archive_latest.zip` |
 | `musicbrainz` | 可选，每天北京时间 04:35 从已提交的序号继续同步 | 挂载曲库、增量包缓存和独立的只读令牌目录 |
 | `lyrics-worker` | 常驻同步三站歌曲页和歌词 | 歌词归档与断点在 `data/lyrics/progress.db`，已关联的分轨写入 `data/cache.db` |
+| `bio-worker` | 可选，按署名次数优先补全作者与社团简介 | 只读曲库，简介和进度保存在 `data/biographies/progress.db` |
 | `vocadb`、`touhoudb`、`utaitedb` | 各自校验缓存、续抓缺失专辑、完成后每 6 小时复查 | 只读挂载编号快照，仅可写入各自的 `data/enrichment/cache/<站点>/` |
 
 服务器的 HTTP 入口经外部端口转发。
@@ -66,7 +67,7 @@ docker compose --profile musicbrainz logs --tail 20 musicbrainz
 ## 抓取任务使用宿主机代理
 
 Linux 宿主机需先启动 Clash Verge，确保 HTTP 混合代理在 `127.0.0.1:7891` 可用，无需开启 TUN 或桌面系统代理。
-`scheduler`、`lyrics-worker`、`musicbrainz`、`vocadb`、`touhoudb` 和 `utaitedb` 使用宿主网络，可访问宿主机的回环服务，不对外监听端口。
+`scheduler`、`lyrics-worker`、`bio-worker`、`musicbrainz`、`vocadb`、`touhoudb` 和 `utaitedb` 使用宿主网络，可访问宿主机的回环服务，不对外监听端口。
 这些任务保留只读根文件系统、非特权用户和能力限制。
 API 和 Android 网关不使用这组代理设置。
 
@@ -89,6 +90,32 @@ Rust 每页提交一次，同时保存该站的发行断点，重启后从已提
 单站失败或超时后，其他站点继续补录。
 失败站点分别等待 10、30、60 分钟后重试，连续四次失败则保留断点，等下一轮再试。
 查看最近的批次、断点和重试记录可运行 `docker-compose logs --tail=50 scheduler`。
+
+## 常驻作者与社团简介采集
+
+每天从 `data/cache.db` 查找新增的专辑和曲目署名者，优先核对署名次数多的档案。
+VocaDB、TouhouDB、UtaiteDB 和 Bangumi 按站内编号补充原本空白的简介，每站两次请求至少间隔 6 秒。
+MusicBrainz 每分钟至多处理一批 20 个艺人编号，通过 Wikidata 的 P434 关联校验百科条目，依次取中文、日文、英文导言。
+编号关联有歧义、消歧义页和重定向页都跳过，不用同名搜索替代编号匹配。
+
+在项目根目录使用有权写入 `data/` 的 UID 1000 创建目录，确保容器可以写入该子目录。
+以下命令使用 Docker Compose 插件，独立版可将 `docker compose` 替换为 `docker-compose`。
+
+```bash
+mkdir -p -m 0700 data/biographies
+docker compose --profile biographies up -d --no-deps bio-worker
+docker compose --profile biographies exec -T bio-worker python3 -B /app/docker/bio_worker.py --status
+docker compose --profile biographies logs --tail=20 bio-worker
+```
+
+同一目录只允许一个采集进程。
+重启后从已提交的断点继续，空结果在 30 天后复查，有正文的档案在 90 天后刷新。
+网络错误会退避重试，刷新时的空结果不会清除旧简介。
+`--status` 中 `total` 为队列档案数，`checked` 包含查过但没有正文的档案，`collected` 为已保存正文数。
+
+新版 `GET /api/catalog/artist` 按来源和编号读取独立简介库，在 `artist.description` 中返回补充正文。
+补充结果包含 `description_url` 和 `description_fetched_at`，百科简介另有 `description_language`、修订链接和署名许可。
+MusicBrainz 原有的消歧义说明在返回百科简介时移至响应的 `disambiguation` 字段，主库保持原样。
 
 ## 常驻歌词采集
 

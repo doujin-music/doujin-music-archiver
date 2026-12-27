@@ -3,7 +3,6 @@ import type { ReactElement } from "react";
 import { fetchArtistPage } from "../api";
 import { providerLabel, roleLabel } from "../credits";
 import { textLanguage } from "../language";
-import { performerTimeline } from "../timeline";
 import type {
   ArtistPage,
   CatalogAlbumRow,
@@ -12,6 +11,7 @@ import type {
 } from "../types";
 import { Icon } from "../components/Icon";
 import { Pagination } from "../components/LibraryControls";
+import { ArtistProfile, webUrl } from "./ArtistProfile";
 import "./artist.css";
 
 interface Props {
@@ -30,50 +30,6 @@ interface Query {
 }
 
 const PAGE_SIZE = 24;
-
-// An artist's identity can differ from the role on a particular work.
-const ARTIST_TYPES = new Map([
-  ["person", "个人"],
-  ["otherindividual", "其他个人"],
-  ["company", "公司"],
-  ["group", "组合"],
-  ["othergroup", "其他组合"],
-  ["band", "乐队"],
-  ["circle", "社团"],
-  ["label", "厂牌"],
-  ["producer", "制作人"],
-  ["lyricist", "作词人"],
-  ["instrumentalist", "演奏者"],
-  ["vocalist", "歌手"],
-  ["othervocalist", "其他歌手"],
-  ["utaite", "唱见"],
-  ["coverartist", "翻唱制作人"],
-  ["illustrator", "插画师"],
-  ["animator", "动画师"],
-  ["designer", "设计师"],
-  ["character", "角色"],
-  ["othervoicesynthesizer", "其他合成音源"],
-  ["vocaloid", "VOCALOID 音源"],
-  ["synthesizerv", "Synthesizer V 音源"],
-  ["acevirtualsinger", "ACE 虚拟歌手"],
-  ["aivoice", "A.I.VOICE 音源"],
-  ["voiceroid", "VOICEROID 音源"],
-  ["unknown", "类型未标注"],
-]);
-
-function artistType(value: string): string {
-  if (/^(utau|voisona|cevio|voicevox|neutrino|newtype)$/i.test(value)) {
-    return value + " 音源";
-  }
-  return ARTIST_TYPES.get(value.toLowerCase()) ?? value;
-}
-
-function webUrl(value?: string | null): string | undefined {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (url.username || url.password) return;
-  if (url.protocol === "https:" || url.protocol === "http:") return url.href;
-}
 
 function Artwork({ url }: { url?: string | null }): ReactElement {
   const src = webUrl(url);
@@ -96,79 +52,6 @@ function Artwork({ url }: { url?: string | null }): ReactElement {
   );
 }
 
-function Biography({ text }: { text: string }): ReactElement {
-  const paragraph = useRef<HTMLParagraphElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [truncated, setTruncated] = useState(false);
-  useEffect(() => {
-    const node = paragraph.current;
-    if (!node || expanded) return;
-    const observer = new ResizeObserver(() => {
-      setTruncated(node.scrollHeight > node.clientHeight);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [expanded, text]);
-  return (
-    <div className="artist-bio muted">
-      <p
-        ref={paragraph}
-        lang={textLanguage(text)}
-        className={expanded ? undefined : "collapsed"}
-      >
-        {text}
-      </p>
-      {truncated && (
-        <button
-          className="credit-link"
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "收起简介" : "展开详情"}
-        </button>
-      )}
-    </div>
-  );
-}
-
-function ArtistHeader({
-  artist,
-  creditedName,
-}: {
-  artist: ArtistPage["artist"];
-  creditedName: string;
-}): ReactElement {
-  const type = artist.artist_type?.trim();
-  const source = [type && artistType(type), providerLabel(artist.provider)]
-    .filter(Boolean)
-    .join(" · ");
-  const href = webUrl(artist.source_url);
-  return (
-    <header className="artist-header">
-      <Artwork url={artist.image_url} />
-      <div>
-        <h2 className="drawer-title" lang={textLanguage(artist.name)}>
-          {artist.name}
-        </h2>
-        {creditedName !== artist.name && (
-          <p>
-            署名 · <span lang={textLanguage(creditedName)}>{creditedName}</span>
-          </p>
-        )}
-        {href ? (
-          <a href={href} target="_blank" rel="noreferrer">
-            {source} <Icon name="external" />
-          </a>
-        ) : (
-          <span className="muted">{source}</span>
-        )}
-      </div>
-      {artist.description?.trim() && <Biography text={artist.description} />}
-    </header>
-  );
-}
-
 /** Browse one source's artist or label, keeping role counts across pages. */
 export function ArtistDetail({
   provider,
@@ -178,7 +61,9 @@ export function ArtistDetail({
   onOpenTimeline,
   onSearch,
 }: Props): ReactElement {
-  const root = useRef<HTMLElement>(null);
+  const works = useRef<HTMLDivElement>(null);
+  const [albumCount, setAlbumCount] = useState(0);
+  const [grid, setGrid] = useState<boolean>();
   const [query, setQuery] = useState<Query>({
     role: "",
     sort: "release_desc",
@@ -191,13 +76,15 @@ export function ArtistDetail({
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
-    root.current?.closest(".drawer")?.scrollTo(0, 0);
+    works.current?.scrollIntoView({ block: "nearest" });
     setLoading(true);
     setError("");
     const params = { provider, artistId, limit: PAGE_SIZE, ...query };
     fetchArtistPage(params, signal)
       .then((result) => {
-        if (!signal.aborted) setPage(result);
+        if (signal.aborted) return;
+        if (!query.role) setAlbumCount(result.total);
+        setPage(result);
       })
       .catch((reason: unknown) => {
         if (!signal.aborted) {
@@ -224,51 +111,20 @@ export function ArtistDetail({
     );
   }
 
-  const all = { role: "", album_count: query.role ? null : page?.total };
-  const timelines = page?.roles.flatMap(({ role }) => {
-    const source = performerTimeline(provider, {
-      role,
-      name: page.artist.name,
-      artist_id: artistId,
-    });
-    return source ? [source] : [];
-  });
+  const all = { role: "", album_count: albumCount };
+  const showCovers = grid ?? page?.items.some((album) => album.cover_url);
   return (
-    <section className="artist-detail" ref={root} aria-busy={loading}>
+    <section className="artist-detail" aria-busy={loading}>
       {page && (
         <>
-          <ArtistHeader artist={page.artist} creditedName={creditedName} />
-          {timelines && timelines.length > 0 && (
-            <div className="artist-timelines">
-              {timelines.map((source) => (
-                <button
-                  key={source.role}
-                  type="button"
-                  className="credit-chip"
-                  onClick={() => onOpenTimeline(source)}
-                >
-                  <Icon name="timeline" /> {roleLabel(source.role)}时间线
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="artist-roles" role="group" aria-label="职务筛选">
-            {[all, ...page.roles].map(({ role, album_count }) => (
-              <button
-                key={role}
-                type="button"
-                aria-pressed={role === query.role}
-                onClick={() => {
-                  if (role !== query.role)
-                    setQuery({ ...query, role, offset: 0 });
-                }}
-              >
-                {role ? roleLabel(role) : "全部"} {album_count}
-              </button>
-            ))}
-          </div>
-          <div className="artist-order">
-            <h3>参与作品{!loading && ` · ${page.total} 张`}</h3>
+          <ArtistProfile
+            page={page}
+            creditedName={creditedName}
+            albumCount={albumCount}
+            onOpenTimeline={onOpenTimeline}
+          />
+          <div ref={works} className="artist-order">
+            <h3>参与作品</h3>
             <select
               aria-label="参与作品排序"
               value={query.sort}
@@ -282,44 +138,78 @@ export function ArtistDetail({
               <option value="release_desc">最新发行</option>
               <option value="release_asc">最早发行</option>
             </select>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={showCovers ? "切换至作品列表" : "切换至封面网格"}
+              title={showCovers ? "作品列表" : "封面网格"}
+              onClick={() => setGrid(!showCovers)}
+            >
+              <Icon name={showCovers ? "list" : "grid"} />
+            </button>
           </div>
+          {page.roles.length > 1 && (
+            <div className="artist-roles" role="group" aria-label="职务筛选">
+              {[all, ...page.roles].map(({ role, album_count }) => (
+                <button
+                  key={role}
+                  type="button"
+                  aria-pressed={role === query.role}
+                  onClick={() => {
+                    if (role !== query.role)
+                      setQuery({ ...query, role, offset: 0 });
+                  }}
+                >
+                  {role ? roleLabel(role) : "全部"}{" "}
+                  <span>{album_count.toLocaleString("zh-CN")}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </>
       )}
       {loading && (
-        <p className="muted" role="status">
-          正在读取参与作品…
+        <p className="artist-loading" role="status">
+          少女加载中<span aria-hidden="true">。。。</span>
         </p>
       )}
       {page && !loading && (
         <>
           {page.items.length === 0 && <p className="muted">当前没有作品</p>}
-          {page.items.map((album) => (
-            <button
-              type="button"
-              className="artist-work"
-              key={album.album_id}
-              onClick={() => onOpenAlbum(album)}
-            >
-              <Artwork url={album.cover_url} />
-              <span>
-                <strong title={album.title} lang={textLanguage(album.title)}>
-                  {album.title}
-                </strong>
-                <span
-                  className="muted"
-                  lang={textLanguage(album.circle || album.album_artist)}
-                >
-                  {album.circle ||
-                    album.album_artist ||
-                    providerLabel(provider)}
-                  {" · "}
-                  {album.track_count} 首
-                  {album.release_date && " · " + album.release_date}
+          <div className={showCovers ? "artist-works covers" : "artist-works"}>
+            {page.items.map((album) => (
+              <button
+                type="button"
+                className="artist-work"
+                key={album.album_id}
+                onClick={() => onOpenAlbum(album)}
+              >
+                <Artwork url={album.cover_url} />
+                <span className="artist-work-details">
+                  <strong title={album.title} lang={textLanguage(album.title)}>
+                    {album.title}
+                  </strong>
+                  <span
+                    className="muted"
+                    lang={textLanguage(album.circle || album.album_artist)}
+                  >
+                    {album.circle ||
+                      album.album_artist ||
+                      providerLabel(provider)}
+                  </span>
+                  <span className="artist-work-date">
+                    {[
+                      album.release_date?.replaceAll("-", "."),
+                      album.track_count > 0 && `${album.track_count} 首`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
                 </span>
-              </span>
-              <Icon name="right" />
-            </button>
-          ))}
+                <Icon name="right" />
+              </button>
+            ))}
+          </div>
           <Pagination
             page={page}
             onPageChange={(offset) => setQuery({ ...query, offset })}

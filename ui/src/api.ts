@@ -129,10 +129,23 @@ export async function fetchArtistPage(
     signal: AbortSignal.any([signal, AbortSignal.timeout(ARTIST_TIMEOUT_MS)]),
   });
   const page = await readJson<ArtistPage>(response);
+  const artist = page?.artist;
   if (
-    page?.artist?.provider !== query.provider ||
-    page.artist.artist_id !== query.artistId ||
-    !page.artist.name?.trim() ||
+    artist?.provider !== query.provider ||
+    artist.artist_id !== query.artistId ||
+    typeof artist.name !== "string" ||
+    !artist.name.trim() ||
+    ![
+      artist.artist_type,
+      artist.image_url,
+      artist.source_url,
+      artist.description,
+      artist.description_url,
+      artist.description_language,
+      artist.disambiguation,
+    ].every((value) => value == null || typeof value === "string") ||
+    (artist.description_fetched_at != null &&
+      !Number.isSafeInteger(artist.description_fetched_at)) ||
     page.offset !== query.offset ||
     !Number.isInteger(page.limit) ||
     page.limit <= 0 ||

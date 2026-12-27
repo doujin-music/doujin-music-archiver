@@ -61,6 +61,7 @@ interface HeaderProps extends CreditFilters {
   cover?: string | null;
   circle?: string | null;
   onOpenCircle?: () => void;
+  onCircleProfile?: () => void;
   artist?: string | null;
   event?: string | null;
   date?: string | null;
@@ -113,6 +114,7 @@ function AlbumHeader({
   cover,
   circle,
   onOpenCircle,
+  onCircleProfile,
   artist,
   event,
   date,
@@ -148,6 +150,17 @@ function AlbumHeader({
                 <dt>社团</dt>
                 <dd className="drawer-circle">
                   <TimelineLink name={circle} onOpen={onOpenCircle} />
+                  {onCircleProfile && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`查看社团资料 ${circle}`}
+                      title="查看社团资料"
+                      onClick={onCircleProfile}
+                    >
+                      <Icon name="users" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-button"
@@ -264,6 +277,16 @@ function CatalogDetails({
         cover={album.cover_url}
         circle={circle?.name}
         onOpenCircle={circle ? () => onOpenTimeline(circle) : undefined}
+        onCircleProfile={
+          circle?.artistId
+            ? () =>
+                onCredit({
+                  role: "circle",
+                  name: circle.name,
+                  artist_id: circle.artistId,
+                })
+            : undefined
+        }
         event={album.event_name}
         date={album.release_date}
         sourceUrl={album.source_url}

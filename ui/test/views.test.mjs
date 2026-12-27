@@ -294,6 +294,73 @@ test("专辑在分组前预览八条，保留同名多职和未归类的原始�
   assert.match(html, /lang="ja">サクラ/);
 });
 
+async function renderProfile(artist, roles = []) {
+  const { ArtistProfile } = await vite.ssrLoadModule(
+    "/src/details/ArtistProfile.tsx",
+  );
+  return renderToStaticMarkup(
+    createElement(ArtistProfile, {
+      page: { artist, roles },
+      creditedName: artist.name,
+      albumCount: 12,
+    }),
+  );
+}
+
+test("社团没有简介和头像时仍保留文字介绍、作品和社团时间线", async () => {
+  const html = await renderProfile(
+    { name: "凋叶棕", provider: "touhoudb", artist_type: "Circle" },
+    [{ role: "circle", album_count: 12 }],
+  );
+  assert.match(html, /artist-label"[^>]*>凋</);
+  assert.match(html, /12 张专辑/);
+  assert.match(html, /社团时间线/);
+  assert.match(html, /<h3>文字介绍<\/h3>.*暂无介绍/);
+  assert.doesNotMatch(html, /<img|展开全文|收录于/);
+});
+
+test("百科简介保留原备注、修订链接和许可，去掉重复的纯文本尾注", async () => {
+  const url = "https://zh.wikipedia.org/w/index.php?oldid=42";
+  const license = "https://creativecommons.org/licenses/by-sa/4.0/";
+  const html = await renderProfile({
+    name: "春",
+    provider: "musicbrainz",
+    description: `第一段。\n\n第二段。\n\n维基百科贡献者 · ${url}\nCC BY-SA 4.0 · ${license}`,
+    description_language: "zh",
+    description_url: url,
+    disambiguation: "JP singer",
+  });
+  assert.match(html, /JP singer/);
+  assert.match(html, /<h3>文字介绍<\/h3>/);
+  assert.doesNotMatch(html, /暂无介绍/);
+  assert.match(html, /lang="zh"><p>第一段。<\/p><p>第二段。<\/p>/);
+  assert.ok(html.includes(`href="${url}"`));
+  assert.ok(html.includes(`href="${license}"`));
+  assert.equal(html.match(/维基百科贡献者/g)?.length, 1);
+  assert.equal(html.match(/CC BY-SA 4\.0/g)?.length, 1);
+});
+
+test("多职务按专辑去重计数，原站简介只渲染安全链接", async () => {
+  const html = await renderProfile(
+    {
+      name: "春",
+      provider: "utaitedb",
+      image_url: "https://user@invalid.example/",
+      source_url: "javascript:alert(1)",
+      description: ">[出处](https://example.org/) *歌手* <img src=x>",
+    },
+    [
+      { role: "vocalist", album_count: 11 },
+      { role: "lyricist", album_count: 4 },
+    ],
+  );
+  assert.match(html, /12 张专辑/);
+  assert.match(html, /演唱时间线/);
+  assert.match(html, /<em>歌手<\/em>/);
+  assert.match(html, /href="https:\/\/example.org\/"/);
+  assert.doesNotMatch(html, /作词时间线|javascript:|<img/);
+});
+
 test("按来源和编号读取作者作品，拒绝错误身份，职务与排序独立", async (t) => {
   const { fetchArtistPage } = await vite.ssrLoadModule("/src/api.ts");
   const requests = [];
@@ -998,6 +1065,18 @@ test("网格、表格和专辑详情分别提供社团时间线入口", async ()
   });
   assert.match(details, label);
   assert.match(details, /aria-label="按社团筛选 Spring"/);
+  assert.doesNotMatch(details, /查看社团资料/);
+  const linked = await renderView("RightDrawer", {
+    selection: {
+      kind: "catalog",
+      album: {
+        ...album,
+        credits: [{ name: "Spring", role: "circle", artist_id: "27" }],
+      },
+    },
+  });
+  assert.match(linked, /aria-label="查看社团资料 Spring"/);
+  assert.match(linked, label);
 });
 
 test("收起专辑时重新测量封面位置，适应打开后旋转屏幕", async () => {

@@ -28,12 +28,14 @@
 }
 
 .search-hint span,
+.artist-loading span,
 .timeline-status[role="status"] span {
   letter-spacing: -0.35em;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .search-hint span,
+  .artist-loading span,
   .timeline-status[role="status"] span {
     animation: type-dots 1.6s steps(3, end) infinite;
   }

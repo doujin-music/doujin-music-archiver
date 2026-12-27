@@ -129,6 +129,25 @@ services:
         bind:
           create_host_path: false
 
+  bio-worker:
+    <<: *job
+    profiles: [biographies]
+    command: ["python3", "-B", "-u", "/app/docker/bio_worker.py"]
+    volumes:
+      - ./docker:/app/docker:ro
+      - ./data:/app/data:ro
+      - type: bind
+        source: ./data/biographies
+        target: /app/data/biographies
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "-B", "/app/docker/bio_worker.py", "--health"]
+      interval: 1m
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
   lyrics-worker:
     <<: *job
     depends_on:
