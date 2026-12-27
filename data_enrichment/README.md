@@ -56,6 +56,9 @@ python3.12 -B -m data_enrichment.musicbrainz.merge "$RUN/before.db" "$RUN" \
 在容器外运行时，未设置 `CATALOG_PROXY` 的默认路由直接访问接口。
 在 Linux 上显式指定网卡时需要 `ip` 和 `dig`，HTTPS 和 DNS 都绑定该网卡。
 下载的压缩包按序号保留在缓存中，中断后复用，不展开为完整数据文件。
+小时包每次请求 192 KiB，续传时用强 ETag 或 Last-Modified 确认版本，并核对分段位置、长度和文件总大小。
+网络中断时仅重试当前分段，进程重启后会重新下载未完成的包。
+若服务端忽略首段范围请求并返回完整文件，仍会校验整包后再写入缓存。
 
 #### 同步与恢复
 
@@ -91,6 +94,28 @@ python3.12 -B -m data_enrichment.musicbrainz.sync \
 程序不会按一个包中未出现某条记录推断其已删除。
 地区变动可能影响未包含在当批的旧发行，录音和艺人间接关联也可能有延迟。
 定期用完整快照对账可发现这些遗漏，目前没有启用自动全量重下。
+
+当完整小时的 JSON 包不可用时，可用后续[官方全量快照](https://data.metabrainz.org/pub/musicbrainz/data/json-dumps/)恢复。
+快照对账能恢复该时点的元数据，无法还原缺口中每次编辑的历史。
+以下步骤只在明确需要对账时执行。
+
+1. 在 `data/musicbrainz/snapshots/<快照名>/` 下保存同一次快照的 `artist.tar.xz`、`release-group.tar.xz`、`release.tar.xz` 和 `work.tar.xz`。
+   从官方 `SHA256SUMS` 中取出这四行，另存为该目录中的 `SHA256SUMS`。
+   核实四份包内的 `REPLICATION_SEQUENCE` 一致并晚于当前断点。
+2. 在 `data/musicbrainz/reconcile.request` 写入一行，用空格分隔快照名、复制序号和上述四行清单文件的 SHA-256。
+   快照名使用 `YYYYMMDD-HHMMSS`。
+   重启 `musicbrainz` 容器后，增量任务等待下载器完成。
+3. 下载器在快照目录执行 `sha256sum -c SHA256SUMS`，全部通过才将复制序号原子写入 `verified`。
+   容器会再次核对清单和文件摘要，再逐行检查包内序号、版本和实体。
+
+对账任务将原库备份和完整差异保存在 `data/backups/musicbrainz-<快照名>-from-<原断点>/`。
+任务先在独立副本上应用差异并检查外键和数据库完整性。
+正式写入沿用增量事务，校验断点和副本统计，保留原有目录编号和待复核记录。
+通过后刷新搜索索引、归档请求文件，立即从快照的下一序号继续。
+若校验失败，任务暂停并保留请求，检查日志和输入后重启容器。
+下载可用支持断点续传的工具，未完成的快照扫描在重启后会从头开始。
+
+#### 只读预览发行差异
 
 先把下一次完整快照的发行记录处理为新的 `releases.db`，再只读预览差异。
 

@@ -58,10 +58,14 @@ def _sync(root: Path, token: Path, stop: Event) -> int:
         "--interface",
         "default",
     ]
-    deadline = monotonic() + _SYNC_SECONDS
+    return _execute(root, command, stop, _SYNC_SECONDS)
+
+
+def _execute(root: Path, command: list[str], stop: Event, timeout: int | None) -> int:
+    deadline = monotonic() + timeout if timeout is not None else None
     with subprocess.Popen(command, cwd=root) as child:
         while child.poll() is None:
-            if stop.wait(1) or monotonic() >= deadline:
+            if stop.wait(1) or (deadline is not None and monotonic() >= deadline):
                 if not stop.is_set():
                     _LOG.error("MusicBrainz 同步超时，保留已提交的断点")
                 child.terminate()
@@ -73,9 +77,15 @@ def _sync(root: Path, token: Path, stop: Event) -> int:
         return child.returncode
 
 
-def _schedule(root: Path, token: Path, state: Path, stop: Event) -> None:
+def _schedule(
+    root: Path, token: Path, state: Path, stop: Event, *, immediate: bool
+) -> None:
     try:
-        last = date.fromisoformat(state.read_text(encoding="ascii").strip())
+        last = (
+            date.min
+            if immediate
+            else date.fromisoformat(state.read_text(encoding="ascii").strip())
+        )
     except FileNotFoundError:
         last = date.min
     rejected = None
@@ -126,7 +136,25 @@ def run(root: Path, token: Path, stop: Event) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "worker.lock").open("a", encoding="ascii") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _schedule(root, token, directory / "worker.last", stop)
+        requested = (directory / "reconcile.request").is_file()
+        if requested:
+            # A full archive scan takes longer than an hourly catch-up.
+            command = [
+                sys.executable,
+                "-B",
+                "-u",
+                "-m",
+                "data_enrichment.musicbrainz.reconcile",
+                str(root / "data"),
+            ]
+            result = _execute(root, command, stop, None)
+            if stop.is_set():
+                return
+            if result:
+                _LOG.error("快照对账失败，保留断点和现场，请检查后重启容器")
+                stop.wait()
+                return
+        _schedule(root, token, directory / "worker.last", stop, immediate=requested)
 
 
 if __name__ == "__main__":

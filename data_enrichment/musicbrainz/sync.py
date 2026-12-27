@@ -143,10 +143,10 @@ def apply_packets(
     )
 
 
-def _refresh(db: sqlite3.Connection, settings: Settings) -> None:
+def _refresh(db: sqlite3.Connection, catalog: Path, indexer: Path | None) -> None:
     if not db.execute("SELECT 1 FROM catalog_search_pending LIMIT 1").fetchone():
         return
-    if settings.indexer is None:
+    if indexer is None:
         # A normal keyword search runs the app's own indexer and leaves
         # other providers' metadata unchanged.
         with closing(
@@ -161,7 +161,7 @@ def _refresh(db: sqlite3.Connection, settings: Settings) -> None:
                 response.read()
     else:
         subprocess.run(
-            [settings.indexer, "--cache-db", settings.catalog, "backfill", "--index"],
+            [indexer, "--cache-db", catalog, "backfill", "--index"],
             check=True,
             timeout=600,
         )
@@ -188,7 +188,7 @@ def synchronize(settings: Settings) -> None:
         db.execute("PRAGMA temp.cache_size=-131072")
         db.execute("PRAGMA cache_size=-262144")
         start = cursor(db) + 1
-        _refresh(db, settings)
+        _refresh(db, settings.catalog, settings.indexer)
         with closing(Feed(settings.token_file, settings.interface)) as client:
             latest = client.latest()
         stop = latest if settings.through is None else settings.through
@@ -218,7 +218,7 @@ def synchronize(settings: Settings) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX)
             existing = load_existing(db)
             apply_packets(db, settings.cache, numbers, gaps, existing)
-            _refresh(db, settings)
+            _refresh(db, settings.catalog, settings.indexer)
         _LOG.info("增量同步完成，已提交至 %d", cursor(db))
 
 

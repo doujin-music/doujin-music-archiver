@@ -12,8 +12,11 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlencode
@@ -29,7 +32,7 @@ _AGENT: Final = (
 _LOG: Final = logging.getLogger(__name__)
 _TIMEOUT: Final = 90
 _ATTEMPTS: Final = 4
-_CHUNK: Final = 256 * 1024
+_CHUNK: Final = 192 * 1024
 _DNS: Final = ("192.168.0.1", "223.5.5.5")
 _INFO_LIMIT: Final = 4096
 _RETRYABLE: Final = frozenset({408, 429, 500, 502, 503, 504})
@@ -135,17 +138,72 @@ def _sequence(body: bytes) -> int:
     raise ValueError("官方序号响应缺少有效 last_packet")
 
 
-def _save(response: http.client.HTTPResponse, path: Path, seq: int, kind: str) -> None:
-    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
-        partial = Path(folder) / "download"
+@dataclass(frozen=True, slots=True)
+class _Progress:
+    offset: int = 0
+    total: int | None = None
+    validator: str | None = None
+
+    @property
+    def end(self) -> int:
+        end = self.offset + _CHUNK
+        return (end if self.total is None else min(end, self.total)) - 1
+
+
+def _validator(response: http.client.HTTPResponse) -> str:
+    etag = response.getheader("ETag")
+    if etag and re.fullmatch(r'"[!#-~\x80-\xff]*"', etag):
+        return etag
+    modified = response.getheader("Last-Modified")
+    if modified:
+        try:
+            return format_datetime(parsedate_to_datetime(modified), usegmt=True)
+        except ValueError:
+            raise RuntimeError("增量包 Last-Modified 无效") from None
+    raise RuntimeError("分段下载缺少强 ETag 或 Last-Modified")
+
+
+def _save_block(
+    response: http.client.HTTPResponse, path: Path, current: _Progress
+) -> _Progress:
+    if response.status == 200 and current.offset == 0:
         expected = response.length
-        with partial.open("xb") as stream:
+        with path.open("wb") as stream:
             while block := response.read(_CHUNK):
                 stream.write(block)
-            if expected is not None and stream.tell() != expected:
-                raise OSError("增量包长度不符")
-        verify(partial, seq, kind)
-        partial.replace(path)
+            size = stream.tell()
+        if expected is not None and size != expected:
+            raise OSError("增量包长度不符")
+        return _Progress(size, size)
+    if response.status != 206:
+        raise RuntimeError(f"增量包续传 HTTP {response.status}")
+
+    match = re.fullmatch(
+        r"bytes ([0-9]+)-([0-9]+)/([0-9]+)", response.getheader("Content-Range", "")
+    )
+    if not match:
+        raise RuntimeError("增量包 Content-Range 无效")
+    start, end, total = map(int, match.groups())
+    if start != current.offset or start >= total or end != min(current.end, total - 1):
+        raise RuntimeError("增量包分段位置不符")
+    if current.total is not None and total != current.total:
+        raise RuntimeError("增量包总长度已变化")
+    validator = None
+    if start or end + 1 < total:
+        validator = _validator(response)
+        if current.validator is not None and validator != current.validator:
+            raise RuntimeError("增量包版本已变化")
+    length = end - start + 1
+    if response.length is not None and response.length != length:
+        raise OSError("增量包分段长度不符")
+    # Never append a truncated response. A retry starts at this same offset.
+    payload = response.read(length + 1)
+    if len(payload) != length:
+        raise OSError("增量包分段传输不完整")
+    with path.open("r+b" if start else "wb") as stream:
+        stream.seek(start)
+        stream.write(payload)
+    return _Progress(end + 1, total, validator)
 
 
 class Feed:
@@ -162,13 +220,18 @@ class Feed:
             self._conn.close()
             self._conn = None
 
-    def _get(self, suffix: str) -> http.client.HTTPResponse:
+    def _get(
+        self, suffix: str, progress: _Progress | None = None
+    ) -> http.client.HTTPResponse:
         if self._conn is None or self._conn.sock is None:
             self._conn = _connect(self._interface)
         query = urlencode({"token": self._token})
-        self._conn.request(
-            "GET", f"/api/musicbrainz/{suffix}?{query}", headers={"User-Agent": _AGENT}
-        )
+        headers = {"User-Agent": _AGENT}
+        if progress is not None:
+            headers["Range"] = f"bytes={progress.offset}-{progress.end}"
+            if progress.validator:
+                headers["If-Range"] = progress.validator
+        self._conn.request("GET", f"/api/musicbrainz/{suffix}?{query}", headers=headers)
         response = self._conn.getresponse()
         if response.status in (401, 403):
             response.close()
@@ -178,24 +241,25 @@ class Feed:
             raise OSError(f"MetaBrainz 暂时不可用 HTTP {response.status}")
         return response
 
-    def _request(self, seq: int, kind: str, path: Path | None) -> int | None:
-        suffix = (
-            "replication-info"
-            if path is None
-            else f"json-dumps/json-dump-{seq}/{kind}.tar.xz"
-        )
+    def _request[T](
+        self,
+        suffix: str,
+        read: Callable[[http.client.HTTPResponse], T],
+        progress: _Progress | None = None,
+    ) -> T | None:
         for attempt in range(_ATTEMPTS):
             try:
-                with self._get(suffix) as response:
-                    if response.status == 404 and path is not None:
+                with self._get(suffix, progress) as response:
+                    if (
+                        response.status == 404
+                        and progress is not None
+                        and progress.offset == 0
+                    ):
                         self.close()
                         return None
-                    if response.status != 200:
+                    if progress is None and response.status != 200:
                         raise RuntimeError(f"{suffix} HTTP {response.status}")
-                    if path is None:
-                        return _sequence(response.read(_INFO_LIMIT))
-                    _save(response, path, seq, kind)
-                    return seq
+                    return read(response)
             except (
                 OSError,
                 http.client.HTTPException,
@@ -213,10 +277,32 @@ class Feed:
 
     def latest(self) -> int:
         """Return the last published hourly sequence."""
-        seq = self._request(0, "", None)
+        seq = self._request(
+            "replication-info", lambda response: _sequence(response.read(_INFO_LIMIT))
+        )
         if seq is None:
             raise ValueError("缺少最新增量序号")
         return seq
+
+    def _download(self, seq: int, kind: str, path: Path) -> bool:
+        suffix = f"json-dumps/json-dump-{seq}/{kind}.tar.xz"
+        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+            partial = Path(folder) / "download"
+            current = _Progress()
+
+            def save(response: http.client.HTTPResponse) -> _Progress:
+                result = _save_block(response, partial, current)
+                if result.offset == result.total:
+                    verify(partial, seq, kind)
+                    partial.replace(path)
+                return result
+
+            while current.offset != current.total:
+                result = self._request(suffix, save, current)
+                if result is None:
+                    return False
+                current = result
+        return True
 
     def download(self, folder: Path, numbers: range, kind: str) -> set[int]:
         """Cache verified packets and return the hours without this entity."""
@@ -228,7 +314,7 @@ class Feed:
             if not dest.resolve().is_relative_to(folder.resolve()):
                 raise ValueError(f"增量包路径越界 {dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if not dest.is_file() and self._request(seq, kind, dest) is None:
+            if not dest.is_file() and not self._download(seq, kind, dest):
                 missing.add(seq)
             if (seq - numbers.start + 1) % _PROGRESS_INTERVAL == 0:
                 _LOG.info("%s 已检查至 %d", kind, seq)

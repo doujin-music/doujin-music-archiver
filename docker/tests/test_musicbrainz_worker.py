@@ -58,6 +58,31 @@ class MusicBrainzWorkerTests(unittest.TestCase):
         self.assertEqual(self.sync.call_count, 2)
         self.assertTrue(self.state.is_file())
 
+    def test_snapshot_completion_forces_immediate_catch_up(self) -> None:
+        """An already completed daily slot must not delay the first new packet."""
+        self.state.parent.mkdir(parents=True)
+        self.state.write_text("2099-01-01", encoding="ascii")
+        (self.state.parent / "reconcile.request").touch()
+        with (
+            patch.object(worker, "_execute", return_value=0) as restore,
+            patch.object(self.stop, "wait", side_effect=lambda _: self.stop.set()),
+        ):
+            worker.run(self.root, self.token, self.stop)
+        restore.assert_called_once()
+        self.sync.assert_called_once()
+
+    def test_failed_reconciliation_never_runs_the_hourly_import(self) -> None:
+        """The request stays pending for inspection and retry on restart."""
+        self.state.parent.mkdir(parents=True)
+        (self.state.parent / "reconcile.request").touch()
+        with (
+            patch.object(worker, "_execute", return_value=1),
+            patch.object(self.stop, "wait", side_effect=self.stop.set),
+        ):
+            worker.run(self.root, self.token, self.stop)
+        self.sync.assert_not_called()
+        self.assertFalse(self.state.exists())
+
     def test_temporary_failure_exhausts_daily_budget(self) -> None:
         """Space three attempts 15 minutes apart and then wait for tomorrow."""
         self.sync.return_value = 1

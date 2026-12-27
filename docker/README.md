@@ -60,6 +60,8 @@ docker compose --profile musicbrainz logs --tail 20 musicbrainz
 调度日记录与数据断点分别保存，实际提交进度以曲库的 `mb_delta.sequence` 为准。
 下载缓存位于 `data/musicbrainz/packets/`，写库时与其他任务共用 `data/catalog-sync.lock`。
 完成后通过宿主机回环地址的 API 刷新检索索引。
+如果整小时的增量包缺失，容器不会跳过该小时。
+可按[全量对账步骤](../data_enrichment/README.md#复核和全量对账)指定经过校验的后续快照，恢复后继续每日增量。
 
 ## 抓取任务使用宿主机代理
 
