@@ -184,6 +184,120 @@ fn keywords_share_album_fields_but_must_match_the_same_track() -> anyhow::Result
 }
 
 #[test]
+fn han_variants_reuse_existing_postings_and_preserve_credit_spelling() -> anyhow::Result<()> {
+    let cache = MetadataCache::open_in_memory()?;
+    let mut first = album("musicbrainz", "1", "東京音楽", &["亜咲花", "沢野弘之"]);
+    first.title = "進撃の巨人".into();
+    let mut second = album("musicbrainz", "2", "東京音楽", &["亞咲花"]);
+    second.title = "広島の風".into();
+    cache.upsert_catalog_albums_batch(&[
+        first,
+        second,
+        album("musicbrainz", "3", "海", &["亚咲花"]),
+        album("musicbrainz", "4", "波", &["白咲花"]),
+    ])?;
+    cache.refresh_search_index()?;
+    for name in ["亚咲花", "亜咲花", "亞咲花"] {
+        let (total, page) = cache.query_catalog_albums(None, Some(name), 10, 0)?;
+        assert_eq!(total, 3, "{name}");
+        assert_eq!(page[0].search_match.as_ref().unwrap().value, name);
+        assert!(page
+            .iter()
+            .all(|row| !row.search_match.as_ref().unwrap().approximate));
+        assert!(page.iter().all(|row| row.album_id != "4"));
+    }
+    for keyword in [
+        "进击の巨人",
+        "進击の巨人",
+        "泽野弘之",
+        "澤野弘之",
+        "广岛の风",
+    ] {
+        assert_eq!(
+            cache.query_catalog_albums(None, Some(keyword), 10, 0)?.0,
+            1,
+            "{keyword}"
+        );
+    }
+    let filters = CatalogAlbumFilters {
+        provider: Some("musicbrainz"),
+        keyword: Some("进击 亚咲花"),
+        circle: Some("东京音乐"),
+        artist: Some("亞咲花"),
+    };
+    let (total, page) = cache.query_filtered_catalog_albums(filters, 10, 0)?;
+    assert_eq!(total, 1);
+    assert_eq!(page[0].search_match.as_ref().unwrap().value, "亜咲花");
+    assert_eq!(cache.query_catalog_albums(None, Some("亚咲"), 1, 2)?.0, 3);
+    assert_eq!(
+        cache
+            .query_catalog_albums(None, Some("亚咲花 泽野弘之"), 10, 0)?
+            .0,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn fuzzy_search_corrects_words_across_fields_without_relaxing_filters() -> anyhow::Result<()> {
+    let cache = MetadataCache::open_in_memory()?;
+    let mut first = album(
+        "musicbrainz",
+        "1",
+        "上海アリス幻樂団",
+        &["亜咲花", "植松伸夫"],
+    );
+    first.title = "Unfinished Melody".into();
+    first.tracks[0].title = "進撃の巨人".into();
+    first.tracks[1].title = "Overture".into();
+    first.catalog_number = Some("GNCA-1568".into());
+    cache.upsert_catalog_albums_batch(&[first])?;
+    for (word, expected) in [
+        ("亚咲华", "亜咲花"),
+        ("进击的巨人", "進撃の巨人"),
+        ("上海アリス幻想団", "上海アリス幻樂団"),
+        ("Unfinised", "Unfinished Melody"),
+        ("Unfinisshed", "Unfinished Melody"),
+        ("Melodyy", "Unfinished Melody"),
+        ("Meoldy", "Unfinished Melody"),
+        ("Unfinished 进击的巨人", "進撃の巨人"),
+    ] {
+        let (total, page) = cache.query_catalog_albums(None, Some(word), 5, 0)?;
+        assert_eq!(total, 1, "{word}");
+        let hit = page[0].search_match.as_ref().unwrap();
+        assert!(hit.approximate, "{word}");
+        assert_eq!(hit.value, expected);
+    }
+    let filters = CatalogAlbumFilters {
+        provider: Some("musicbrainz"),
+        artist: Some("亚咲华"),
+        circle: Some("上海アリス幻楽団"),
+        keyword: Some("进击の巨人"),
+    };
+    assert_eq!(cache.query_filtered_catalog_albums(filters, 5, 0)?.0, 1);
+    for negative in [
+        CatalogAlbumFilters {
+            provider: Some("bangumi"),
+            ..filters
+        },
+        CatalogAlbumFilters {
+            keyword: Some("Overture"),
+            ..filters
+        },
+        CatalogAlbumFilters {
+            artist: Some("植松伸父"),
+            ..filters
+        },
+    ] {
+        assert_eq!(cache.query_filtered_catalog_albums(negative, 5, 0)?.0, 0);
+    }
+    for invalid in ["GNCA-1569", "亚华", "Mxl", "曲目完全无关"] {
+        assert_eq!(cache.query_catalog_albums(None, Some(invalid), 5, 0)?.0, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn normalized_aliases_expand_search_without_discarding_literal_matches() -> anyhow::Result<()> {
     let cache = MetadataCache::open_in_memory()?;
     let mut item = album("vocadb", "1", "Snow Records", &["初音ミク"]);

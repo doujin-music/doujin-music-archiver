@@ -52,7 +52,7 @@ export function ArchiveTracksView({
   const choices = useMemo(() => archiveChoices(plan?.albums ?? []), [plan]);
 
   const rows = useMemo(() => {
-    const matches = createArchiveMatcher(keyword, credits);
+    let matches = createArchiveMatcher(keyword, credits);
     const list: Array<{
       album: AlbumPlan;
       track: PlannedTrack;
@@ -70,7 +70,10 @@ export function ArchiveTracksView({
       splitText: string;
     }> = [];
 
-    indexedAlbums.forEach(({ album: alb, tracks }, aIdx) => {
+    const collectAlbum = (
+      { album: alb, tracks }: (typeof indexedAlbums)[number],
+      aIdx: number,
+    ) => {
       if (albumFilter !== "all" && String(aIdx) !== albumFilter) return;
       const cueRepaired = Boolean(
         alb.cue_detected_encoding &&
@@ -151,8 +154,13 @@ export function ArchiveTracksView({
           splitText,
         });
       });
-    });
+    };
 
+    indexedAlbums.forEach(collectAlbum);
+    if (!list.length) {
+      matches = createArchiveMatcher(keyword, credits, "approximate");
+      indexedAlbums.forEach(collectAlbum);
+    }
     return list;
   }, [indexedAlbums, trackExists, keyword, credits, albumFilter, statusFilter]);
 

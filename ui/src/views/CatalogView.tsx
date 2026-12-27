@@ -124,10 +124,10 @@ function useCreditPresets(enabled: boolean): CreditChoices | null {
 function matchPreview(album: CatalogAlbumRow): ReactElement | null {
   const match = album.search_match;
   if (!match) return null;
-  const { field, value, track, track_count: count } = match;
+  const { field, value, track, track_count: count, approximate } = match;
   const creator = album.circle || album.album_artist;
   const visible = [album.title, album.catalog_number, creator];
-  if (!track && visible.includes(value)) return null;
+  if (!approximate && !track && visible.includes(value)) return null;
 
   const roles =
     field === "album_artist"
@@ -142,15 +142,18 @@ function matchPreview(album: CatalogAlbumRow): ReactElement | null {
   const summary = track
     ? `${track.disc_number}-${String(track.track_number).padStart(2, "0")} · ${track.title}`
     : reason;
+  const showDetail =
+    track && (field !== "track" || (approximate && track.title !== value));
   return (
     <span className="catalog-match">
+      {approximate && <span className="catalog-match-label">近似匹配</span>}
       <span className="catalog-match-line">
         <span title={summary} lang={textLanguage(summary)}>
           {summary}
         </span>
         {count > 1 && <span>另有 {count - 1} 首</span>}
       </span>
-      {track && field !== "track" && (
+      {showDetail && (
         <span
           className="catalog-match-detail"
           title={reason}

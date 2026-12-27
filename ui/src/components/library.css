@@ -342,6 +342,15 @@
   font-weight: 500;
 }
 
+.catalog-match-label {
+  justify-self: start;
+  margin-block: 2px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-dim);
+  font-size: 11px;
+}
+
 .catalog-match-line {
   display: flex;
   gap: 6px;

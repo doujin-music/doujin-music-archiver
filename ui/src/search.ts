@@ -1,3 +1,4 @@
+import hanVariants from "../../shared/han-variants.txt?raw";
 import { extraArtists } from "./credits";
 import type {
   AlbumPlan,
@@ -6,35 +7,13 @@ import type {
   PlannedTrack,
 } from "./types";
 
-// Keep these variants in sync with fold_variant_kanji in src/cache.rs.
-const VARIANTS: Readonly<Record<string, string>> = {
-  櫻: "桜",
-  樱: "桜",
-  鄕: "郷",
-  乡: "郷",
-  樂: "楽",
-  乐: "楽",
-  發: "発",
-  发: "発",
-  黑: "黒",
-  兔: "兎",
-  團: "団",
-  团: "団",
-  聲: "声",
-  戀: "恋",
-  梦: "夢",
-  龍: "竜",
-  龙: "竜",
-  國: "国",
-  华: "華",
-  叶: "葉",
-  风: "風",
-  红: "紅",
-  馆: "館",
-  电: "電",
-  协: "協",
-  會: "会",
-};
+// The catalog backend uses the same groups without changing stored names.
+const VARIANTS = new Map<string, string>();
+for (const line of hanVariants.split(/\r?\n/u)) {
+  if (!line || line.startsWith("#")) continue;
+  const [first, ...others] = [...line];
+  if (first) for (const ch of others) VARIANTS.set(ch, first);
+}
 const KANA_OFFSET = "ァ".charCodeAt(0) - "ぁ".charCodeAt(0);
 
 function normalize(text: string): string {
@@ -45,7 +24,7 @@ function normalize(text: string): string {
     .replace(/[ァ-ヶ]/gu, (kana) =>
       String.fromCharCode(kana.charCodeAt(0) - KANA_OFFSET),
     )
-    .replace(/\p{Script=Han}/gu, (char) => VARIANTS[char] ?? char);
+    .replace(/\p{Script=Han}/gu, (char) => VARIANTS.get(char) ?? char);
 }
 
 export type CreditChoices = {
@@ -54,6 +33,58 @@ export type CreditChoices = {
 
 const MAX_CHOICES = 12;
 const ARTIST_SEPARATOR = /,\s+|、|\s+\/\s+|\s+feat\.\s*/iu;
+const MIN_CJK = 3;
+const MIN_OTHER = 4;
+const MAX_NEAR_LENGTH = 48;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const SEPARATOR = /[^\p{Letter}\p{Number}]+/u;
+
+function withinOneEdit(a: readonly string[], b: readonly string[]): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (i === a.length || i === b.length) return true;
+  // After the first difference only the unmodified suffix can remain.
+  let j = i;
+  if (a.length > b.length) i++;
+  else if (a.length < b.length) j++;
+  else {
+    const swapped = a[i] === b[i + 1] && a[i + 1] === b[i];
+    i += swapped ? 2 : 1;
+    j = i;
+  }
+  for (; i < a.length; i++, j++) {
+    if (a[i] !== b[j]) return false;
+  }
+  return true;
+}
+
+// Keep spelling limits aligned with src/cache/search/fuzzy.rs.
+function nearMatcher(term: string): ((fields: string) => boolean) | undefined {
+  const minimum = CJK.test(term) ? MIN_CJK : MIN_OTHER;
+  const spelling = (word: string) => {
+    if (word.length < minimum || !/^[\p{Letter} ]+$/u.test(word)) return;
+    const letters = [...word];
+    if (letters.length > MAX_NEAR_LENGTH) return;
+    if (letters.filter((letter) => letter !== " ").length < minimum) return;
+    return letters;
+  };
+  const expected = spelling(term);
+  if (!expected) return;
+  const matches = (word: string) => {
+    const actual = spelling(word);
+    return actual !== undefined && withinOneEdit(expected, actual);
+  };
+
+  return (fields) =>
+    fields.split("\n").some((field) => {
+      const value = field.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+      return (
+        matches(value) ||
+        (SEPARATOR.test(value) && value.split(SEPARATOR).some(matches))
+      );
+    });
+}
 
 function artistNames(line?: string | null): string[] {
   if (!line) return [];
@@ -101,22 +132,33 @@ export function archiveChoices(albums: readonly AlbumPlan[]): CreditChoices {
   return { circle, artist };
 }
 
-/** Rank exact and prefix matches first, then commonly occurring names. */
+/** Prefer literal matches, falling back to nearby names only on a miss. */
 export function suggestCredits(
   query: string,
   names: readonly string[],
 ): string[] {
-  const term = normalize(query.trim());
+  const original = query.trim();
+  const term = normalize(original);
+  const near = nearMatcher(term);
   const matches = new Map<
     string,
     { name: string; rank: number; count: number }
   >();
+  let literalOnly = false;
   for (const raw of names) {
     const name = raw.trim();
     const key = normalize(name);
-    if (!key || !key.includes(term)) continue;
+    if (!key) continue;
+    const literal = key.includes(term);
+    if (!literal && (literalOnly || !near?.(key))) continue;
+    if (literal && !literalOnly) {
+      // Discard earlier approximations without normalizing all names twice.
+      matches.clear();
+      literalOnly = true;
+    }
     const previous = matches.get(key);
     if (previous) {
+      if (name === original) previous.name = name;
       previous.count++;
       continue;
     }
@@ -151,6 +193,7 @@ function splitTerms(keyword: string): string[] {
 interface IndexedTrack {
   readonly track: PlannedTrack;
   readonly text: string;
+  readonly words: string;
   readonly circles: string;
   readonly artists: string;
   readonly catalog: string;
@@ -163,9 +206,7 @@ export function indexArchiveAlbum(album: AlbumPlan): {
 } {
   const { folder_hint: hint, matched_metadata: metadata } = album;
   const folder = normalize(
-    [hint.raw_folder_name, hint.recovered_folder_name, hint.album_title].join(
-      "\n",
-    ),
+    [hint.raw_folder_name, hint.recovered_folder_name].join("\n"),
   );
   const aliases = normalize(
     [hint.circle, metadata?.circle, ...(metadata?.circle_aliases ?? [])].join(
@@ -181,18 +222,22 @@ export function indexArchiveAlbum(album: AlbumPlan): {
       [
         tags.title,
         tags.album,
+        hint.album_title,
         tags.event ?? hint.event_name,
         tags.original_title,
         tags.original_artist,
         tags.original_work,
       ].join("\n"),
     );
+    // Folder names may repeat catalog numbers. Keep both literal-only.
+    const words = [titles, artists, circles].join("\n");
     return {
       track,
+      words,
       artists,
       circles,
       catalog: compactCatalog(catalog),
-      text: [titles, artists, circles, catalog, folder].join("\n"),
+      text: [words, catalog, folder].join("\n"),
     };
   });
   return { album, tracks };
@@ -202,20 +247,26 @@ export function indexArchiveAlbum(album: AlbumPlan): {
 export function createArchiveMatcher(
   keyword: string,
   credits: CreditFilters,
+  mode: "literal" | "approximate" = "literal",
 ): (entry: IndexedTrack) => boolean {
-  const circle = normalize(credits.circle.trim());
-  const artist = normalize(credits.artist.trim());
+  const matcher = (term: string) => {
+    const near = mode === "approximate" ? nearMatcher(term) : undefined;
+    return (value: string, words = value) =>
+      value.includes(term) || Boolean(near?.(words));
+  };
+  const circle = matcher(normalize(credits.circle.trim()));
+  const artist = matcher(normalize(credits.artist.trim()));
   const terms = splitTerms(keyword).map((term) => ({
-    term,
+    matches: matcher(term),
     compact: compactCatalog(term),
   }));
 
   return (entry) =>
-    entry.circles.includes(circle) &&
-    entry.artists.includes(artist) &&
+    circle(entry.circles) &&
+    artist(entry.artists) &&
     terms.every(
-      ({ term, compact }) =>
-        entry.text.includes(term) ||
+      ({ matches, compact }) =>
+        matches(entry.text, entry.words) ||
         (compact !== "" && entry.catalog.includes(compact)),
     );
 }

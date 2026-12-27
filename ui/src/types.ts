@@ -270,6 +270,7 @@ export interface CatalogSearchMatch {
     | "original_artist"
     | "original_work";
   value: string;
+  approximate?: boolean;
   track?: Pick<CatalogTrackRow, "disc_number" | "track_number" | "title">;
   track_count: number;
 }

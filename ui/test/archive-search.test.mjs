@@ -46,13 +46,13 @@ const album = {
   })),
 };
 
-function search(keyword, circle = "", artist = "") {
+function search(keyword, circle = "", artist = "", source = album) {
   return renderToStaticMarkup(
     createElement(ArchiveTracksView, {
       keyword,
       credits: { circle, artist },
       plan: {
-        albums: [album],
+        albums: [source],
         summary: {
           total_albums: 1,
           total_tracks: 2,
@@ -68,6 +68,64 @@ function search(keyword, circle = "", artist = "") {
     }),
   );
 }
+
+test("中文输入能找到日文署名，保留候选原文和精确写法", async () => {
+  const { suggestCredits } = await vite.ssrLoadModule("/src/search.ts");
+  assert.deepEqual(suggestCredits("亚咲花", ["白咲花", "亜咲花"]), ["亜咲花"]);
+  assert.deepEqual(suggestCredits("亞咲花", ["亜咲花", "亞咲花"]), ["亞咲花"]);
+  assert.deepEqual(suggestCredits("泽野弘之", ["澤野弘之"]), ["澤野弘之"]);
+  assert.deepEqual(suggestCredits("东京音乐", ["東京音楽"]), ["東京音楽"]);
+});
+
+test("常规候选为空时才按单字误差匹配完整署名或独立词", async () => {
+  const { suggestCredits } = await vite.ssrLoadModule("/src/search.ts");
+  assert.deepEqual(suggestCredits("亚咲花", ["白咲花", "亜咲花乐团"]), [
+    "亜咲花乐团",
+  ]);
+  assert.deepEqual(suggestCredits("亚笑花", ["『亜咲花』", "白咲花"]), [
+    "『亜咲花』",
+  ]);
+  for (const term of ["kotko", "kotoxko", "kotkoo", "kotoxo"]) {
+    assert.deepEqual(suggestCredits(term, ["KOTOKO"]), ["KOTOKO"], term);
+  }
+  assert.deepEqual(suggestCredits("Mkia", ["Mika feat. Luna"]), [
+    "Mika feat. Luna",
+  ]);
+  assert.deepEqual(suggestCredits("Mkia", ["Mikaela"]), []);
+  for (const [query, candidate] of [
+    ["若華", "若葉"],
+    ["Vix", "Vox"],
+    ["Mika", "Mik1"],
+    ["Mi!a", "Mika"],
+    ["a".repeat(49), "a".repeat(48) + "b"],
+  ]) {
+    assert.deepEqual(suggestCredits(query, [candidate]), [], query);
+  }
+});
+
+test("归档在同一分轨近似匹配专辑、曲名与署名，有常规命中时不追加近似项", () => {
+  const source = {
+    ...album,
+    tracks: album.tracks.map((track, index) => ({
+      ...track,
+      tags: {
+        ...track.tags,
+        title: index ? "白咲花" : "亜咲花",
+        album: "少女交響曲",
+      },
+    })),
+  };
+  const direct = search("亚咲花", "", "", source);
+  assert.match(direct, /亜咲花/);
+  assert.doesNotMatch(direct, /白咲花/);
+  assert.match(
+    search("少女交響歌 亜笑花", "Sprnig Garden", "Mkia", source),
+    /亜咲花/,
+  );
+  assert.match(search("亜笑花", "", "Luna", source), /暂无匹配曲目/);
+  assert.match(search("RDWX"), /暂无匹配曲目/);
+  assert.match(search("RDWL-0035"), /暂无匹配曲目/);
+});
 
 test("归档搜索按分轨跨字段匹配全部词，保留专辑内分轨顺序", () => {
   for (const keyword of [

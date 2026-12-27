@@ -586,6 +586,39 @@ const catalogSearch = {
   viewMode: "grid",
 };
 
+test("近似命中保留专辑、分轨和署名原文，精确命中不带标记", async () => {
+  const album = {
+    provider: "musicbrainz",
+    album_id: "1",
+    title: "春の夢",
+    track_count: 6,
+  };
+  const track = { disc_number: 1, track_number: 2, title: "花火" };
+  const hits = [
+    { field: "title", value: album.title, approximate: true },
+    { field: "artist", value: "亜咲花", track, approximate: true },
+    { field: "track", value: "Fireworks", track, approximate: true },
+    { field: "title", value: album.title },
+  ];
+  const items = hits.map((hit, index) => ({
+    ...album,
+    album_id: String(index),
+    search_match: { track_count: hit.track ? 1 : 0, ...hit },
+  }));
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("CatalogView", {
+      ...catalogSearch,
+      viewMode,
+      page: { offset: 0, limit: 50, total: items.length, items },
+    });
+    assert.equal(html.match(/近似匹配/g)?.length, 3);
+    assert.match(html, /专辑 春の夢/);
+    assert.match(html, /1-02 · 花火/);
+    assert.match(html, /作者 亜咲花/);
+    assert.match(html, /曲目 Fireworks/);
+  }
+});
+
 test("曲库按 musicbrainz 筛选，网格与表格都显示 MusicBrainz", async () => {
   const album = {
     provider: "musicbrainz",

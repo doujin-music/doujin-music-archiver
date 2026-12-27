@@ -1,5 +1,7 @@
 //! Interactive catalog search, separate from automatic metadata resolution.
 
+mod fuzzy;
+mod han;
 mod index;
 
 use super::{
@@ -18,7 +20,17 @@ use std::str::Split;
 fn trigrams(text: &str) -> Option<String> {
     let chars = text.chars().collect::<Vec<_>>();
     let mut tokens = String::new();
+    let mut anchor = None;
+    let mut smallest = usize::MAX;
     for gram in chars.windows(3) {
+        let count = han::expansion_count(gram);
+        if count > 1 {
+            if count < smallest {
+                smallest = count;
+                anchor = Some(gram);
+            }
+            continue;
+        }
         tokens.push('"');
         for &ch in gram {
             if ch == '"' {
@@ -27,6 +39,19 @@ fn trigrams(text: &str) -> Option<String> {
             tokens.push(ch);
         }
         tokens.push_str("\" ");
+    }
+    // Keep all literal postings and one selective group of variants.
+    // The field-level comparison below still checks every character.
+    if let Some(gram) = anchor {
+        let alternatives = han::spellings(gram)
+            .into_iter()
+            .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if !tokens.is_empty() {
+            tokens.push_str("AND ");
+        }
+        tokens.push_str(&format!("({alternatives})"));
     }
     (!tokens.is_empty()).then_some(tokens)
 }
@@ -81,6 +106,9 @@ pub struct CatalogSearchMatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<MatchedTrack>,
     pub track_count: usize,
+    /// True only for the fallback after ordinary and variant matches miss.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,6 +120,7 @@ enum Rank {
     Prefix,
     Contains,
     Alias,
+    Approximate,
 }
 
 impl SearchField {
@@ -154,10 +183,12 @@ impl IndexedField {
     }
 }
 
+#[derive(Clone)]
 struct Term {
     text: String,
     number: String,
     alias: Option<String>,
+    near: Option<fuzzy::Pattern>,
 }
 
 impl Term {
@@ -168,14 +199,26 @@ impl Term {
             text,
             number,
             alias: None,
+            near: None,
         }
     }
 
+    fn matches(&self, value: &str) -> bool {
+        value.contains(&self.text)
+            || self
+                .near
+                .as_ref()
+                .is_some_and(|pattern| pattern.matches(value))
+    }
+
     fn matches_circle(&self, circle: &str) -> bool {
-        circle.contains(&self.text) || self.alias.as_deref() == Some(circle)
+        self.matches(circle) || self.alias.as_deref() == Some(circle)
     }
 
     fn posting_query(&self) -> Option<String> {
+        if let Some(pattern) = &self.near {
+            return pattern.postings();
+        }
         let mut alternatives = trigrams(&self.text)?;
         if !self.number.is_empty() && self.number != self.text {
             alternatives.push_str(" OR ");
@@ -209,6 +252,13 @@ impl Term {
                     Rank::Contains
                 } else if field == SearchField::Circle && self.alias.as_deref() == Some(value) {
                     Rank::Alias
+                } else if field != SearchField::CatalogNumber
+                    && self
+                        .near
+                        .as_ref()
+                        .is_some_and(|pattern| pattern.matches(value))
+                {
+                    Rank::Approximate
                 } else {
                     return None;
                 };
@@ -218,11 +268,12 @@ impl Term {
     }
 }
 
+#[derive(Clone)]
 struct Query {
     phrase: Term,
     terms: Vec<Term>,
     circle: Term,
-    artist: String,
+    artist: Term,
     role: String,
 }
 
@@ -245,6 +296,49 @@ fn document_fields<'a, const N: usize>(values: &mut Split<'a, char>) -> Result<[
 }
 
 impl Query {
+    fn folded(&self) -> Option<Self> {
+        if ![&self.phrase, &self.circle, &self.artist]
+            .into_iter()
+            .chain(&self.terms)
+            .any(|term| han::has_variants(&term.text))
+        {
+            return None;
+        }
+        let mut query = self.clone();
+        for term in [&mut query.phrase, &mut query.circle, &mut query.artist]
+            .into_iter()
+            .chain(&mut query.terms)
+        {
+            term.text = han::fold(&term.text);
+            term.number = compact_number(&term.text);
+            term.alias = term.alias.as_deref().map(han::fold);
+        }
+        Some(query)
+    }
+
+    fn approximate(&self) -> Option<Self> {
+        let mut query = self.folded().unwrap_or_else(|| self.clone());
+        for term in [&mut query.circle, &mut query.artist]
+            .into_iter()
+            .chain(&mut query.terms)
+        {
+            term.near = fuzzy::Pattern::new(&term.text);
+        }
+        if query.terms.len() == 1 {
+            query.phrase.near.clone_from(&query.terms[0].near);
+        }
+        query.anchor()?;
+        Some(query)
+    }
+
+    fn anchor(&self) -> Option<&fuzzy::Pattern> {
+        [&self.circle, &self.artist]
+            .into_iter()
+            .chain(&self.terms)
+            .filter_map(|term| term.near.as_ref())
+            .max_by_key(|pattern| pattern.len())
+    }
+
     fn new(
         conn: &Connection,
         filters: CatalogAlbumFilters<'_>,
@@ -290,7 +384,7 @@ impl Query {
             phrase: terms.remove(0),
             circle: terms.remove(0),
             terms,
-            artist: normalize(filters.artist.unwrap_or_default()),
+            artist: Term::new(filters.artist.unwrap_or_default()),
             role: normalize(role.unwrap_or_default()),
         })
     }
@@ -300,7 +394,7 @@ impl Query {
         if let Some(filter) = self.circle.posting_query() {
             groups.push(filter);
         }
-        if let Some(artist) = trigrams(&self.artist) {
+        if let Some(artist) = self.artist.posting_query() {
             groups.push(artist);
         }
         if let Some(role) = trigrams(&self.role) {
@@ -319,13 +413,13 @@ impl Query {
         artist: (SearchField, &str),
         credit_field: fn(u32) -> IndexedField,
     ) -> Result<Option<IndexedField>> {
-        let mut matched = (self.role.is_empty() && artist.1.contains(&self.artist))
+        let mut matched = (self.role.is_empty() && self.artist.matches(artist.1))
             .then_some(IndexedField::Base(artist.0));
         while let Some(order) = credits.next() {
             let [role, name] = document_fields(&mut credits)?;
             let field = credit_field(order.parse()?);
             fields.push((field, name));
-            if (self.role.is_empty() || role == self.role) && name.contains(&self.artist) {
+            if (self.role.is_empty() || role == self.role) && self.artist.matches(name) {
                 matched.get_or_insert(field);
             }
         }
@@ -370,7 +464,7 @@ impl Query {
         }
         let mut best = None;
         if let Some(matched) = album_artist.filter(|_| remaining.is_empty()) {
-            let reason = if self.artist.is_empty() && self.role.is_empty() {
+            let reason = if self.artist.text.is_empty() && self.role.is_empty() {
                 Base(Circle)
             } else {
                 matched
@@ -462,6 +556,7 @@ struct Candidate {
     provider: String,
     album_id: String,
     hit: Hit,
+    variant: bool,
     release_key: Option<String>,
 }
 
@@ -478,15 +573,21 @@ fn candidates(
         .iter()
         .max_by_key(|term| term.text.len())
         .unwrap_or(&query.circle);
-    let literal = if term.text.is_empty() && query.artist.is_empty() {
+    let literal = if term.text.is_empty() && query.artist.text.is_empty() {
         &query.role
     } else if term.text.is_empty() {
-        &query.artist
+        &query.artist.text
     } else {
         &term.text
     };
     let compact = (!term.number.is_empty() && term.number != *literal).then_some(&term.number);
     let posting_query = query.posting_query();
+    let anchor = query.anchor();
+    let prefilter = if posting_query.is_none() {
+        anchor.map(fuzzy::Pattern::prefilter).transpose()?
+    } else {
+        None
+    };
     let mut select = if posting_query.is_some() {
         conn.prepare(
             "SELECT s.id, provider, album_id, s.updated_at, s.body, a.release_key
@@ -497,12 +598,27 @@ fn candidates(
                  SELECT id FROM catalog_search WHERE circle IN (SELECT value FROM json_each(?3))
              )",
         )?
+    } else if prefilter.is_some() && sort == AlbumSort::Default {
+        conn.prepare(
+            "SELECT id, provider, album_id, updated_at, body, NULL
+             FROM catalog_search WHERE ?1 IS NULL OR provider = ?1",
+        )?
+    } else if prefilter.is_some() {
+        // Keep short fuzzy misses off the much larger track/credit tables.
+        conn.prepare(
+            "SELECT s.id, s.provider, s.album_id, s.updated_at, s.body, a.release_key
+             FROM catalog_search AS s INNER JOIN catalog_albums AS a USING (provider, album_id)
+             WHERE ?1 IS NULL OR s.provider = ?1",
+        )?
     } else {
         conn.prepare(
             "SELECT s.id, provider, album_id, s.updated_at, s.body, a.release_key
              FROM catalog_search AS s INNER JOIN catalog_albums AS a USING (provider, album_id)
              WHERE (?1 IS NULL OR provider = ?1)
-               AND (instr(body, ?2) OR instr(body, ?3) OR s.circle IN (?4, ?5))",
+               AND (instr(body, ?2) OR instr(body, ?3) OR s.circle IN (?4, ?5)
+                    OR (?6 IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM json_each(?6) AS v WHERE instr(s.body, v.value)
+                    )))",
         )?
     };
     let mut rows = if let Some(postings) = posting_query {
@@ -518,18 +634,48 @@ fn candidates(
             postings,
             serde_json::to_string(&aliases)?
         ])?
+    } else if prefilter.is_some() {
+        select.query([provider])?
     } else {
+        let mut additional = han::alternatives(literal);
+        if let Some(number) = compact {
+            additional.extend(han::alternatives(number));
+        }
         select.query(params![
             provider,
             literal,
             compact,
             term.alias,
-            query.phrase.alias
+            query.phrase.alias,
+            (!additional.is_empty())
+                .then(|| serde_json::to_string(&additional))
+                .transpose()?
         ])?
+    };
+    let folded = if anchor.is_none() {
+        query.folded()
+    } else {
+        None
     };
     let mut results = Vec::new();
     while let Some(row) = rows.next()? {
-        if let Some(hit) = query.evaluate(row.get_ref(4)?.as_str()?)? {
+        let body = row.get_ref(4)?.as_str()?;
+        if prefilter
+            .as_ref()
+            .is_some_and(|pattern| !pattern.is_match(body))
+        {
+            continue;
+        }
+        let exact = if anchor.is_some() {
+            query.evaluate(&han::fold(body))?
+        } else {
+            query.evaluate(body)?
+        };
+        let hit = match (&folded, exact) {
+            (Some(alternate), None) => alternate.evaluate(&han::fold(body))?,
+            _ => exact,
+        };
+        if let Some(hit) = hit {
             results.push(Candidate {
                 id: row.get(0)?,
                 provider: row.get(1)?,
@@ -537,12 +683,17 @@ fn candidates(
                 updated: row.get(3)?,
                 release_key: row.get(5)?,
                 hit,
+                variant: exact.is_none(),
             });
         }
     }
     results.sort_unstable_by(|a, b| {
         let primary = match sort {
-            AlbumSort::Default => a.hit.rank.cmp(&b.hit.rank),
+            AlbumSort::Default => a
+                .hit
+                .rank
+                .cmp(&b.hit.rank)
+                .then_with(|| a.variant.cmp(&b.variant)),
             AlbumSort::ReleaseDesc => b.release_key.cmp(&a.release_key),
             AlbumSort::ReleaseAsc => match (&a.release_key, &b.release_key) {
                 (Some(left), Some(right)) => left.cmp(right),
@@ -559,7 +710,11 @@ fn candidates(
     Ok(results)
 }
 
-fn load_page(conn: &Connection, page: &[Candidate]) -> Result<Vec<CatalogAlbumRow>> {
+fn load_page(
+    conn: &Connection,
+    page: &[Candidate],
+    approximate: bool,
+) -> Result<Vec<CatalogAlbumRow>> {
     // Fetch original spellings for this page in one batch.
     let keys = page
         .iter()
@@ -607,6 +762,7 @@ fn load_page(conn: &Connection, page: &[Candidate]) -> Result<Vec<CatalogAlbumRo
             value: row.get(column)?,
             track,
             track_count: hit.count,
+            approximate,
         });
         results.push(album);
     }
@@ -720,11 +876,17 @@ impl MetadataCache {
         }
         let snapshot = index::snapshot(&self.conn)?;
         let query = Query::new(&snapshot, filters, role)?;
-        let results = candidates(&snapshot, provider, &query, page.sort)?;
+        let mut results = candidates(&snapshot, provider, &query, page.sort)?;
+        let approximate = results.is_empty();
+        if approximate {
+            if let Some(near) = query.approximate() {
+                results = candidates(&snapshot, provider, &near, page.sort)?;
+            }
+        }
         let total = results.len();
         let AlbumPageRequest { limit, offset, .. } = page;
         let page = &results[offset.min(total)..offset.saturating_add(limit).min(total)];
-        let mut albums = load_page(&snapshot, page)?;
+        let mut albums = load_page(&snapshot, page, approximate)?;
         super::load_album_credits(&snapshot, &mut albums)?;
         Ok((u64::try_from(total)?, albums))
     }
