@@ -348,15 +348,17 @@ export interface ArtistPage extends PagedResponse<CatalogAlbumRow> {
   roles: { role: string; album_count: number }[];
 }
 
-export interface CircleSource {
-  provider: string;
-  name: string;
-  artistId?: string;
+/** One source and credit role per release timeline. */
+export interface TimelineSource {
+  readonly provider: string;
+  readonly name: string;
+  readonly artistId?: string;
+  readonly role: "circle" | "vocalist" | "artist";
 }
 
 export type CatalogSelection =
   | { kind: "catalog"; album: CatalogAlbumRow; origin?: HTMLElement }
-  | { kind: "timeline"; circle: CircleSource };
+  | { kind: "timeline"; source: TimelineSource };
 
 export type DrawerSelection =
   | { kind: "track"; albumIdx: number; trackIdx: number }

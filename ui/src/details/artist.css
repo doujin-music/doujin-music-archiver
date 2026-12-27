@@ -68,6 +68,13 @@
   overflow: hidden;
 }
 
+.artist-timelines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 .artist-roles {
   display: flex;
   gap: 18px;

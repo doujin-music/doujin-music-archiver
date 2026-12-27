@@ -1,4 +1,4 @@
-.circle-timeline {
+.release-timeline {
   --jacket: clamp(112px, min(16vw, 19dvh), 174px);
   --stride: calc(var(--jacket) * 0.92);
   --gutter: clamp(16px, 3.1vw, 42px);
@@ -16,7 +16,7 @@
   overscroll-behavior: contain;
 }
 
-.circle-timeline::backdrop {
+.release-timeline::backdrop {
   background: #0008;
   backdrop-filter: blur(6px);
 }
@@ -260,7 +260,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .circle-timeline[open] {
+  .release-timeline[open] {
     animation: timeline-open 380ms var(--motion-ease);
   }
   .release::before {
@@ -346,7 +346,7 @@
 }
 
 @media (max-width: 580px) {
-  .circle-timeline {
+  .release-timeline {
     --jacket: clamp(114px, min(36vw, 18dvh), 148px);
   }
   .timeline-header {

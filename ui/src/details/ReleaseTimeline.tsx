@@ -1,16 +1,16 @@
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
-import { providerLabel } from "../credits";
+import { providerLabel, roleLabel } from "../credits";
 import { textLanguage } from "../language";
-import { fetchCircleReleases } from "../timeline";
-import type { CatalogAlbumRow, CircleSource } from "../types";
+import { fetchTimelineReleases } from "../timeline";
+import type { CatalogAlbumRow, TimelineSource } from "../types";
 import { Icon } from "../components/Icon";
 import { ActionButton } from "../components/MotionControls";
 import "./timeline.css";
 
 interface Props {
-  circle: CircleSource;
+  source: TimelineSource;
   onOpenAlbum: (album: CatalogAlbumRow, origin: HTMLElement) => void;
   onClose: () => void;
 }
@@ -211,9 +211,9 @@ function ReleaseRail({
   );
 }
 
-/** Browse one source's circle without changing the underlying search. */
-export function CircleTimeline({
-  circle,
+/** Browse releases for one credit without changing the underlying search. */
+export function ReleaseTimeline({
+  source,
   onOpenAlbum,
   onClose,
 }: Props): ReactElement {
@@ -225,6 +225,8 @@ export function CircleTimeline({
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
   const [replay, setReplay] = useState(0);
+  const title =
+    source.role === "circle" ? "专辑时间线" : roleLabel(source.role) + "时间线";
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -236,7 +238,7 @@ export function CircleTimeline({
     const request = new AbortController();
     setLoading(true);
     setError("");
-    fetchCircleReleases(circle, offset, request.signal)
+    fetchTimelineReleases(source, offset, request.signal)
       .then((page) => {
         if (request.signal.aborted) return;
         setAlbums((previous) => [...previous, ...page.albums]);
@@ -250,13 +252,13 @@ export function CircleTimeline({
         if (!request.signal.aborted) setLoading(false);
       });
     return () => request.abort();
-  }, [circle, offset, retry]);
+  }, [source, offset, retry]);
 
   return (
     <dialog
-      className="circle-timeline"
+      className="release-timeline"
       ref={dialog}
-      aria-label={`${circle.name} 的专辑时间线`}
+      aria-label={`${source.name} 的${title}`}
       onKeyDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation();
@@ -268,10 +270,10 @@ export function CircleTimeline({
         <header className="timeline-header">
           <div>
             <div className="timeline-caption">
-              <Icon name="timeline" /> 专辑时间线
-              <span>{providerLabel(circle.provider)}</span>
+              <Icon name="timeline" /> {title}
+              <span>{providerLabel(source.provider)}</span>
             </div>
-            <h2 lang={textLanguage(circle.name)}>{circle.name}</h2>
+            <h2 lang={textLanguage(source.name)}>{source.name}</h2>
           </div>
           {!!albums.length && (
             <>
@@ -310,7 +312,7 @@ export function CircleTimeline({
             <button onClick={() => setOffset(next)}>加载更多专辑</button>
           </p>
         ) : (
-          !albums.length && <p className="timeline-status">暂无该社团的专辑</p>
+          !albums.length && <p className="timeline-status">暂无该署名的专辑</p>
         )}
       </div>
     </dialog>

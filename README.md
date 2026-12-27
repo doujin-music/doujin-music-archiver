@@ -12,6 +12,7 @@
 - **本地结构化曲库与全文检索**：基于 SQLite 与 FTS5 存储专辑、分轨、职务署名、多版本歌词及实体唱片版次信息。
   支持大小写、全半角、平片假名、中日异体字与盘号连字符归一检索，也支持按发行日期排序。
   常规搜索无结果时，自动对专辑、曲目、歌手和社团进行模糊匹配。
+  点击社团名或歌手署名旁的时间线图标，可按发行顺序浏览专辑，关闭详情会回到原来的位置。
   可按需查询 Apple Music 日本区与 Deezer 流媒体链接。
   在专辑详情中展开「相关专辑」，可查看最多 10 张具有共同署名的作品及匹配职务。
   已导入日本相关发行快照的曲库可在网页按 MusicBrainz 筛选，后续由独立容器按小时序号补齐变更。
@@ -124,6 +125,11 @@ MusicBrainz 的快照导入和增量更新使用[专用补录脚本](data_enrich
 详见[来源、修改说明和许可](ui/public/licenses/OpenCC.txt)。
 字形转换只用于检索，保留已有索引和自动归档规则。
 
+时间线按数据源与职务分别展示社团、演唱和艺术家署名。
+在专辑或分轨中，点击姓名可查看已有资料或按署名检索，点击旁边的时间线图标可查看对应职务的发行记录。
+有艺人编号时按编号归集合作作品，缺少编号时按同源同职务的署名匹配，可能包含同名者。
+仅有艺术家署名的作品不标为演唱。
+
 相关专辑在同一数据源内按艺术家编号和相同职务匹配专辑与分轨署名。
 每个编号只计权重最高的一项，优先考虑作曲、编曲、作词、演唱、制作和混音改编，同分时优先选择发行时间相近的作品。
 缺少可匹配署名时返回空列表。
@@ -145,7 +151,7 @@ MusicBrainz 的快照导入和增量更新使用[专用补录脚本](data_enrich
 | HTTP 服务 | [src/server.rs](src/server.rs) 分发请求，[src/server/](src/server/) 处理曲库详情和流媒体查询 |
 | 网页入口 | [ui/src/App.tsx](ui/src/App.tsx) 切换页面，[ui/src/api.ts](ui/src/api.ts) 请求后端数据 |
 | 页面与控件 | [views/](ui/src/views/) 包含曲库、归档、别名和设置页面，[components/](ui/src/components/) 提供通用控件 |
-| 详情与动画 | [details/](ui/src/details/) 包含专辑详情、艺人资料、社团时间线、相关专辑和封面动画 |
+| 详情与动画 | [details/](ui/src/details/) 包含专辑详情、艺人资料、社团和歌手时间线、相关专辑和封面动画 |
 | 离线补录 | [data_enrichment/](data_enrichment/README.md) 包含三站专辑补抓、Bangumi 归档处理和 MusicBrainz 导入 |
 | 容器部署 | [docker-compose.yml](docker-compose.yml) 定义服务，[docker/](docker/README.md) 包含调度器、歌词任务和部署说明 |
 | 测试 | [Rust 集成测试](tests/)、[网页测试](ui/test/)、[补录测试](data_enrichment/tests/)、[容器任务测试](docker/tests/) |

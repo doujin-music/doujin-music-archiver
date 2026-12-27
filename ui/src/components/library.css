@@ -408,7 +408,7 @@
   outline-offset: -3px;
 }
 
-.circle-link {
+.timeline-link {
   position: relative;
   z-index: 1;
   display: inline-flex;
@@ -423,25 +423,25 @@
   box-shadow: none;
 }
 
-.circle-link span {
+.timeline-link span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.circle-link .icon {
+.timeline-link .icon {
   width: 16px;
   height: 16px;
 }
 
-.circle-link:is(:hover, :focus-visible) {
+.timeline-link:is(:hover, :focus-visible) {
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 @media (pointer: coarse) {
-  .circle-link {
+  .timeline-link {
     min-height: 40px;
   }
 }

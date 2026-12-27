@@ -5,20 +5,20 @@ import { CATALOG_ONLY, fetchCatalogPage, formatEta } from "../api";
 import { creditLabel, providerLabel } from "../credits";
 import { textLanguage } from "../language";
 import { catalogChoices } from "../search";
-import { albumCircle } from "../timeline";
+import { albumTimeline } from "../timeline";
 import type { CreditChoices } from "../search";
 import type {
   CatalogAlbumRow,
   CatalogSearchMatch,
   CatalogSort,
   CatalogSummary,
-  CircleSource,
+  TimelineSource,
   PagedResponse,
   SyncCursorRecord,
 } from "../types";
 import {
   AlbumCard,
-  CircleLink,
+  TimelineLink,
   type CreditFilterProps,
   CreditInputs,
   EmptyState,
@@ -43,7 +43,7 @@ interface Props extends ViewOptions, CreditFilterProps {
   onSortChange: (sort: CatalogSort) => void;
   onPageChange: (nextOffset: number) => void;
   onSelectAlbum: (album: CatalogAlbumRow, origin?: HTMLElement) => void;
-  onSelectCircle: (circle: CircleSource) => void;
+  onSelectTimeline: (source: TimelineSource) => void;
   /** Clear keyword, credits, and provider together (phone filter chips). */
   onClearFilters: () => void;
 }
@@ -185,7 +185,7 @@ export function CatalogView({
   onSortChange,
   onPageChange,
   onSelectAlbum,
-  onSelectCircle,
+  onSelectTimeline,
   onClearFilters,
 }: Props) {
   const hasRunningCursor = syncCursors.some(
@@ -439,7 +439,7 @@ export function CatalogView({
               {page.items.map((alb) => {
                 const rowKey = `${alb.provider}:${alb.album_id}`;
                 const isSelected = selectedAlbumKey === rowKey;
-                const circle = albumCircle(alb);
+                const timeline = albumTimeline(alb);
                 const creator =
                   alb.circle || alb.album_artist || providerLabel(alb.provider);
                 return (
@@ -461,10 +461,10 @@ export function CatalogView({
                       </button>
                     </td>
                     <td title={creator} lang={textLanguage(creator)}>
-                      {circle ? (
-                        <CircleLink
-                          name={circle.name}
-                          onOpen={() => onSelectCircle(circle)}
+                      {timeline ? (
+                        <TimelineLink
+                          name={timeline.name}
+                          onOpen={() => onSelectTimeline(timeline)}
                         />
                       ) : (
                         creator
@@ -489,7 +489,7 @@ export function CatalogView({
         <div className="card-grid" data-sort={sort || undefined}>
           {page.items.map((album) => {
             const key = album.provider + ":" + album.album_id;
-            const circle = albumCircle(album);
+            const timeline = albumTimeline(album);
             return (
               <AlbumCard
                 key={key}
@@ -515,7 +515,9 @@ export function CatalogView({
                 ]}
                 selected={selectedAlbumKey === key}
                 onOpen={(origin) => onSelectAlbum(album, origin)}
-                onOpenCircle={circle ? () => onSelectCircle(circle) : undefined}
+                onOpenTimeline={
+                  timeline ? () => onSelectTimeline(timeline) : undefined
+                }
               >
                 {matchPreview(album)}
               </AlbumCard>

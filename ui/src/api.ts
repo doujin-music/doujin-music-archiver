@@ -81,6 +81,7 @@ export function searchDataChanged(
 export async function fetchCatalogPage(
   params: CreditFilters & {
     provider: string;
+    role?: string;
     q: string;
     sort?: CatalogSort;
     limit: number;
@@ -97,6 +98,7 @@ export async function fetchCatalogPage(
     offset: String(params.offset),
   });
   if (params.sort) qs.set("sort", params.sort);
+  if (params.role) qs.set("role", params.role);
   const res = await fetch(`${catalogRoot}?${qs}`, { signal });
   return readJson<PagedResponse<CatalogAlbumRow>>(res);
 }

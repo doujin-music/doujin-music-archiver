@@ -748,6 +748,148 @@ test("已显示的社团名称不再额外占用命中行", async () => {
   assert.doesNotMatch(html, /catalog-match/);
 });
 
+test("歌手时间线区分同名、同人多职和不同数据源", async (t) => {
+  const { fetchTimelineReleases, performerTimeline, timelineKey } =
+    await vite.ssrLoadModule("/src/timeline.ts");
+  const credit = { name: "春", role: "vocalist", artist_id: "42" };
+  const singer = performerTimeline("touhoudb", credit);
+  assert.equal(
+    performerTimeline("touhoudb", { ...credit, role: "lyricist" }),
+    null,
+  );
+  assert.equal(timelineKey(singer), timelineKey({ ...singer, name: "別名" }));
+  for (const changes of [
+    { role: "circle" },
+    { artistId: "3" },
+    { provider: "vocadb" },
+  ]) {
+    assert.notEqual(
+      timelineKey(singer),
+      timelineKey({ ...singer, ...changes }),
+    );
+  }
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog/artist");
+    const params = Object.fromEntries(url.searchParams);
+    requests.push(params);
+    return Response.json({
+      artist: {
+        provider: params.provider,
+        artist_id: params.artist_id,
+        name: "春",
+      },
+      roles: [{ role: params.role, album_count: 201 }],
+      items: [
+        { provider: params.provider, album_id: "12", circle: "合作社团" },
+      ],
+      offset: 200,
+      limit: 200,
+      total: 201,
+    });
+  });
+  for (const [provider, role] of [
+    ["touhoudb", "vocalist"],
+    ["bangumi", "artist"],
+  ]) {
+    const source = performerTimeline(provider, { ...credit, role });
+    const page = await fetchTimelineReleases(
+      source,
+      200,
+      new AbortController().signal,
+    );
+    assert.equal(page.albums[0].album_id, "12");
+    assert.equal(page.nextOffset, null);
+    assert.deepEqual(requests.at(-1), {
+      provider,
+      role,
+      artist_id: "42",
+      sort: "release_asc",
+      offset: "200",
+      limit: "200",
+    });
+  }
+});
+
+test("无编号的演唱署名按原名和职务核对，排除近似姓名", async (t) => {
+  const { fetchTimelineReleases, performerTimeline } =
+    await vite.ssrLoadModule("/src/timeline.ts");
+  const source = performerTimeline("vocadb", {
+    name: "Luna",
+    role: "vocalist",
+  });
+  const exact = {
+    provider: "vocadb",
+    search_match: { field: "artist", value: "ＬＵＮＡ" },
+  };
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog");
+    assert.equal(url.searchParams.get("role"), "vocalist");
+    assert.equal(url.searchParams.get("artist"), "Luna");
+    assert.equal(url.searchParams.get("provider"), "vocadb");
+    assert.equal(url.searchParams.get("sort"), "release_asc");
+    return Response.json({
+      items: [
+        exact,
+        {
+          provider: "vocadb",
+          search_match: { field: "artist", value: "Luna II" },
+        },
+      ],
+      total: 3,
+    });
+  });
+  assert.deepEqual(
+    await fetchTimelineReleases(source, 0, new AbortController().signal),
+    {
+      albums: [exact],
+      nextOffset: 2,
+    },
+  );
+});
+
+test("网格和表格只给唯一匹配的主署名提供时间线，详情保留资料和演唱入口", async () => {
+  const album = {
+    provider: "bangumi",
+    album_id: "7",
+    title: "冬",
+    album_artist: "亜咲花",
+    track_count: 3,
+    credits: [
+      { name: "亜咲花", role: "lyricist", artist_id: "3" },
+      { name: "亜咲花", role: "artist", artist_id: "3" },
+      { name: "Luna", role: "vocalist" },
+    ],
+  };
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("CatalogView", {
+      ...catalogSearch,
+      viewMode,
+      page: {
+        offset: 0,
+        limit: 50,
+        total: 2,
+        items: [
+          album,
+          { ...album, album_id: "8", album_artist: "亜咲花 / Luna" },
+        ],
+      },
+    });
+    assert.equal(html.match(/查看 亜咲花 的专辑时间线/g)?.length, 1);
+    assert.doesNotMatch(html, /查看 亜咲花 \/ Luna 的专辑时间线/);
+  }
+  const html = await renderView("RightDrawer", {
+    selection: { kind: "catalog", album },
+  });
+  assert.match(html, /查看资料 · 艺术家 亜咲花/);
+  assert.match(html, /查看 亜咲花 的艺术家时间线/);
+  assert.match(html, /按署名检索 · 演唱 Luna/);
+  assert.match(html, /查看 Luna 的演唱时间线/);
+  assert.doesNotMatch(html, /作词时间线/);
+});
+
 test("时间线只关联同名社团的编号，忽略厂牌和联合署名", async () => {
   const { albumCircle } = await vite.ssrLoadModule("/src/timeline.ts");
   const album = {
@@ -758,7 +900,7 @@ test("时间线只关联同名社团的编号，忽略厂牌和联合署名", as
       { name: "Spring Music", role: "circle", artist_id: "2" },
     ],
   };
-  const source = { provider: album.provider, name: "Spring" };
+  const source = { provider: album.provider, name: "Spring", role: "circle" };
   assert.equal(albumCircle({ ...album, circle: " " }), null);
   assert.deepEqual(albumCircle(album), source);
   album.credits.push({ name: "ＳＰＲＩＮＧ", role: "circle", artist_id: "3" });
@@ -766,8 +908,14 @@ test("时间线只关联同名社团的编号，忽略厂牌和联合署名", as
 });
 
 test("时间线按社团编号读取一页，保留合作专辑及发行顺序", async (t) => {
-  const { fetchCircleReleases } = await vite.ssrLoadModule("/src/timeline.ts");
-  const source = { provider: "touhoudb", name: "春", artistId: "42" };
+  const { fetchTimelineReleases } =
+    await vite.ssrLoadModule("/src/timeline.ts");
+  const source = {
+    provider: "touhoudb",
+    name: "春",
+    artistId: "42",
+    role: "circle",
+  };
   const items = [
     { provider: source.provider, circle: "冬", release_date: "2019-03" },
     { provider: source.provider, circle: "春", release_date: null },
@@ -793,15 +941,16 @@ test("时间线按社团编号读取一页，保留合作专辑及发行顺序",
     });
   });
   const { signal } = new AbortController();
-  assert.deepEqual(await fetchCircleReleases(source, 200, signal), {
+  assert.deepEqual(await fetchTimelineReleases(source, 200, signal), {
     albums: items,
     nextOffset: null,
   });
 });
 
 test("按名加载时间线排除近似社团，整页被过滤也可继续", async (t) => {
-  const { fetchCircleReleases } = await vite.ssrLoadModule("/src/timeline.ts");
-  const source = { provider: "bangumi", name: "Spring" };
+  const { fetchTimelineReleases } =
+    await vite.ssrLoadModule("/src/timeline.ts");
+  const source = { provider: "bangumi", name: "Spring", role: "circle" };
   const exact = { provider: source.provider, circle: " Ｓｐｒｉｎｇ " };
   const similar = { provider: source.provider, circle: "Spring Music" };
   const fetchPage = t.mock.method(globalThis, "fetch", async (path) => {
@@ -815,11 +964,11 @@ test("按名加载时间线排除近似社团，整页被过滤也可继续", as
     return Response.json({ items, offset, limit: 200, total: 202 });
   });
   const { signal } = new AbortController();
-  const first = await fetchCircleReleases(source, 0, signal);
+  const first = await fetchTimelineReleases(source, 0, signal);
   assert.deepEqual(first, { albums: [], nextOffset: 200 });
   assert.equal(fetchPage.mock.callCount(), 1);
   assert.deepEqual(
-    await fetchCircleReleases(source, first.nextOffset, signal),
+    await fetchTimelineReleases(source, first.nextOffset, signal),
     {
       albums: [exact],
       nextOffset: null,

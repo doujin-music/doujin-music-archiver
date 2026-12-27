@@ -3,7 +3,13 @@ import type { ReactElement } from "react";
 import { fetchArtistPage } from "../api";
 import { providerLabel, roleLabel } from "../credits";
 import { textLanguage } from "../language";
-import type { ArtistPage, CatalogAlbumRow, CatalogSort } from "../types";
+import { performerTimeline } from "../timeline";
+import type {
+  ArtistPage,
+  CatalogAlbumRow,
+  CatalogSort,
+  TimelineSource,
+} from "../types";
 import { Icon } from "../components/Icon";
 import { Pagination } from "../components/LibraryControls";
 import "./artist.css";
@@ -13,6 +19,7 @@ interface Props {
   artistId: string;
   creditedName: string;
   onOpenAlbum: (album: CatalogAlbumRow) => void;
+  onOpenTimeline: (source: TimelineSource) => void;
   onSearch: (name: string) => void;
 }
 
@@ -168,6 +175,7 @@ export function ArtistDetail({
   artistId,
   creditedName,
   onOpenAlbum,
+  onOpenTimeline,
   onSearch,
 }: Props): ReactElement {
   const root = useRef<HTMLElement>(null);
@@ -217,11 +225,33 @@ export function ArtistDetail({
   }
 
   const all = { role: "", album_count: query.role ? null : page?.total };
+  const timelines = page?.roles.flatMap(({ role }) => {
+    const source = performerTimeline(provider, {
+      role,
+      name: page.artist.name,
+      artist_id: artistId,
+    });
+    return source ? [source] : [];
+  });
   return (
     <section className="artist-detail" ref={root} aria-busy={loading}>
       {page && (
         <>
           <ArtistHeader artist={page.artist} creditedName={creditedName} />
+          {timelines && timelines.length > 0 && (
+            <div className="artist-timelines">
+              {timelines.map((source) => (
+                <button
+                  key={source.role}
+                  type="button"
+                  className="credit-chip"
+                  onClick={() => onOpenTimeline(source)}
+                >
+                  <Icon name="timeline" /> {roleLabel(source.role)}时间线
+                </button>
+              ))}
+            </div>
+          )}
           <div className="artist-roles" role="group" aria-label="职务筛选">
             {[all, ...page.roles].map(({ role, album_count }) => (
               <button

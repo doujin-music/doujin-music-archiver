@@ -14,14 +14,14 @@ import {
 } from "../api";
 import { extraCompany, providerLabel } from "../credits";
 import { textLanguage } from "../language";
-import { albumCircle } from "../timeline";
+import { albumCircle, timelineKey } from "../timeline";
 import type {
   AlbumPlan,
   CatalogAlbumRow,
   CatalogCredit,
   CatalogSelection,
   CatalogTrackRow,
-  CircleSource,
+  TimelineSource,
   DrawerSelection,
   PlannedTrack,
   UiStatePayload,
@@ -29,9 +29,9 @@ import type {
 import { ArtistDetail } from "./ArtistDetail";
 import { animateAlbum } from "./albumMotion";
 import { AlbumCredits, TrackCredits } from "./CatalogCredits";
-import { CircleTimeline } from "./CircleTimeline";
+import { ReleaseTimeline } from "./ReleaseTimeline";
 import { Icon } from "../components/Icon";
-import { CircleLink } from "../components/LibraryControls";
+import { TimelineLink } from "../components/LibraryControls";
 import { ActionButton } from "../components/MotionControls";
 import { RelatedAlbums } from "./RelatedAlbums";
 import { StreamingLinks } from "./StreamingLinks";
@@ -147,7 +147,7 @@ function AlbumHeader({
               <div>
                 <dt>社团</dt>
                 <dd className="drawer-circle">
-                  <CircleLink name={circle} onOpen={onOpenCircle} />
+                  <TimelineLink name={circle} onOpen={onOpenCircle} />
                   <button
                     type="button"
                     className="icon-button"
@@ -207,7 +207,7 @@ function CatalogDetails({
   offline,
   onCredit,
   onOpenRelated,
-  onOpenCircle,
+  onOpenTimeline,
   onFilterByCircle,
   onFilterByArtist,
 }: CreditFilters & {
@@ -215,7 +215,7 @@ function CatalogDetails({
   offline: boolean;
   onCredit: (credit: CatalogCredit) => void;
   onOpenRelated: OpenAlbum;
-  onOpenCircle: (circle: CircleSource) => void;
+  onOpenTimeline: (source: TimelineSource) => void;
 }): ReactElement {
   const [tracks, setTracks] = useState<CatalogTrackRow[] | null>(null);
   const [error, setError] = useState("");
@@ -263,7 +263,7 @@ function CatalogDetails({
         title={album.title}
         cover={album.cover_url}
         circle={circle?.name}
-        onOpenCircle={circle ? () => onOpenCircle(circle) : undefined}
+        onOpenCircle={circle ? () => onOpenTimeline(circle) : undefined}
         event={album.event_name}
         date={album.release_date}
         sourceUrl={album.source_url}
@@ -308,6 +308,7 @@ function CatalogDetails({
       <AlbumCredits
         album={album}
         onCredit={onCredit}
+        onOpenTimeline={onOpenTimeline}
         onFilterByArtist={onFilterByArtist}
       />
       <StreamingLinks
@@ -369,7 +370,12 @@ function CatalogDetails({
                   />
                 </dl>
               )}
-            <TrackCredits credits={track.credits ?? []} onCredit={onCredit} />
+            <TrackCredits
+              provider={provider}
+              credits={track.credits ?? []}
+              onCredit={onCredit}
+              onOpenTimeline={onOpenTimeline}
+            />
             {track.original_title && (
               <div className="tree-track-sub">
                 原曲{" "}
@@ -605,7 +611,7 @@ function AlbumDialog({
   origin,
   parent,
   onOpenRelated,
-  onOpenCircle,
+  onOpenTimeline,
   ...filters
 }: CreditFilters & {
   album: CatalogAlbumRow;
@@ -614,7 +620,7 @@ function AlbumDialog({
   origin?: HTMLElement;
   parent?: CatalogSelection;
   onOpenRelated: OpenAlbum;
-  onOpenCircle: (circle: CircleSource) => void;
+  onOpenTimeline: (source: TimelineSource) => void;
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const reduced = useReducedMotion();
@@ -625,16 +631,15 @@ function AlbumDialog({
   const previousFocus = useRef<Element[]>([]);
   const nested = panels.length > 1;
 
-  function openTimeline(circle: CircleSource): void {
+  function openTimeline(source: TimelineSource): void {
     if (
       parent?.kind === "timeline" &&
-      parent.circle.provider === circle.provider &&
-      parent.circle.name === circle.name
+      timelineKey(parent.source) === timelineKey(source)
     ) {
       dismiss();
       return;
     }
-    onOpenCircle(circle);
+    onOpenTimeline(source);
   }
 
   function dismiss(): void {
@@ -753,7 +758,7 @@ function AlbumDialog({
               album={panel.album}
               offline={offline}
               onOpenRelated={onOpenRelated}
-              onOpenCircle={openTimeline}
+              onOpenTimeline={openTimeline}
               onCredit={(credit) => openCredit(panel.album.provider, credit)}
               {...filters}
             />
@@ -764,6 +769,7 @@ function AlbumDialog({
               creditedName={panel.creditedName}
               onOpenAlbum={(work) => push({ kind: "album", album: work })}
               onSearch={filters.onFilterByArtist}
+              onOpenTimeline={openTimeline}
             />
           )}
         </div>
@@ -796,9 +802,9 @@ function CatalogDialogs({
         const close = depth ? pop : onClose;
         if (item.kind === "timeline") {
           return (
-            <CircleTimeline
+            <ReleaseTimeline
               key={depth}
-              circle={item.circle}
+              source={item.source}
               onClose={close}
               onOpenAlbum={openAlbum}
             />
@@ -814,7 +820,7 @@ function CatalogDialogs({
             onClose={close}
             parent={parent}
             onOpenRelated={openAlbum}
-            onOpenCircle={(circle) => push({ kind: "timeline", circle })}
+            onOpenTimeline={(source) => push({ kind: "timeline", source })}
           />
         );
       })}
@@ -827,7 +833,7 @@ export function RightDrawer({ selection, ...props }: Props): ReactElement {
   if (selection && selection.kind !== "track") {
     const key =
       selection.kind === "timeline"
-        ? selection.circle.provider + ":" + selection.circle.name
+        ? timelineKey(selection.source)
         : selection.album.provider + ":" + selection.album.album_id;
     return (
       <CatalogDialogs

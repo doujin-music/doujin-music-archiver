@@ -84,7 +84,7 @@ aside.drawer {
   height: 30px;
 }
 
-.drawer-circle .circle-link {
+.drawer-circle .timeline-link {
   z-index: auto;
 }
 
@@ -465,6 +465,41 @@ aside.drawer {
 .track-credits .credit-chip:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.performer-credit {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.performer-credit .credit-chip:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.performer-credit .credit-timeline {
+  flex: none;
+  justify-content: center;
+  padding-inline: 7px;
+  border-inline-start: 1px solid var(--border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.album-credits .credit-timeline {
+  margin-inline-start: -1px;
+}
+
+.credit-timeline .icon {
+  width: 16px;
+  height: 16px;
+  color: inherit;
+}
+
+.credit-timeline:is(:hover, :focus-visible) {
+  background: var(--accent-dim);
 }
 
 .album-dialog .drawer-hero {

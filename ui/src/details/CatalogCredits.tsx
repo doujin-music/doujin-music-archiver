@@ -2,29 +2,32 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { creditLabel, extraArtists } from "../credits";
 import { textLanguage } from "../language";
-import type { CatalogAlbumRow, CatalogCredit } from "../types";
+import { performerTimeline } from "../timeline";
+import type { CatalogAlbumRow, CatalogCredit, TimelineSource } from "../types";
 import { Icon } from "../components/Icon";
 
 const CREDIT_PREVIEW = 8;
 
-interface CreditProps {
-  credits: readonly CatalogCredit[];
+interface CreditActions {
   onCredit: (credit: CatalogCredit) => void;
+  onOpenTimeline: (source: TimelineSource) => void;
 }
 
 function CreditButton({
+  provider,
   credit,
   onCredit,
+  onOpenTimeline,
   compact,
-}: {
+}: CreditActions & {
+  provider: string;
   credit: CatalogCredit;
-  onCredit: CreditProps["onCredit"];
   compact: boolean;
 }): ReactElement {
   const label = creditLabel(credit);
   const linked = Boolean(credit.artist_id?.trim());
   const action = linked ? "查看资料" : "按署名检索";
-  return (
+  const profile = (
     <button
       type="button"
       className="credit-chip"
@@ -37,16 +40,32 @@ function CreditButton({
       <span lang={textLanguage(credit.name)}>{credit.name}</span>
     </button>
   );
+  const source = performerTimeline(provider, credit);
+  if (!source) return profile;
+  return (
+    <span className="performer-credit">
+      {profile}
+      <button
+        type="button"
+        className="credit-chip credit-timeline"
+        aria-label={`查看 ${source.name} 的${label}时间线`}
+        title={`${label}时间线`}
+        onClick={() => onOpenTimeline(source)}
+      >
+        <Icon name="timeline" />
+      </button>
+    </span>
+  );
 }
 
 /** Preview the first eight source entries before grouping them by role. */
 export function AlbumCredits({
   album,
   onCredit,
+  onOpenTimeline,
   onFilterByArtist,
-}: {
+}: CreditActions & {
   album: CatalogAlbumRow;
-  onCredit: CreditProps["onCredit"];
   onFilterByArtist: (name: string) => void;
 }): ReactElement | null {
   const [expanded, setExpanded] = useState(false);
@@ -92,9 +111,11 @@ export function AlbumCredits({
               {entries.map((entry, i) => (
                 <CreditButton
                   key={i}
+                  provider={album.provider}
                   credit={entry}
                   compact={false}
                   onCredit={onCredit}
+                  onOpenTimeline={onOpenTimeline}
                 />
               ))}
             </dd>
@@ -118,14 +139,26 @@ export function AlbumCredits({
 
 /** Keep the complete track credits in source order, including multiple roles. */
 export function TrackCredits({
+  provider,
   credits,
   onCredit,
-}: CreditProps): ReactElement | null {
+  onOpenTimeline,
+}: CreditActions & {
+  provider: string;
+  credits: readonly CatalogCredit[];
+}): ReactElement | null {
   if (!credits.length) return null;
   return (
     <div className="track-credits">
       {credits.map((credit, i) => (
-        <CreditButton key={i} credit={credit} compact onCredit={onCredit} />
+        <CreditButton
+          key={i}
+          provider={provider}
+          credit={credit}
+          compact
+          onCredit={onCredit}
+          onOpenTimeline={onOpenTimeline}
+        />
       ))}
     </div>
   );

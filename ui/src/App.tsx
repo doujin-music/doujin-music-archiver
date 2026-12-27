@@ -691,8 +691,8 @@ export function App() {
                 onSelectAlbum={(album, origin) =>
                   setDrawer({ kind: "catalog", album, origin })
                 }
-                onSelectCircle={(circle) =>
-                  setDrawer({ kind: "timeline", circle })
+                onSelectTimeline={(source) =>
+                  setDrawer({ kind: "timeline", source })
                 }
               />
             )}

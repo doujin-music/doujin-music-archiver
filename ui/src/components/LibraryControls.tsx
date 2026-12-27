@@ -129,7 +129,7 @@ export function AlbumCard({
   children,
   selected,
   onOpen,
-  onOpenCircle,
+  onOpenTimeline,
 }: {
   cover?: string | null;
   title: string;
@@ -144,7 +144,7 @@ export function AlbumCard({
   children?: ReactNode;
   selected: boolean;
   onOpen: (origin?: HTMLElement) => void;
-  onOpenCircle?: () => void;
+  onOpenTimeline?: () => void;
 }): ReactElement {
   const descriptionId = useId();
   const artwork = useRef<HTMLSpanElement>(null);
@@ -193,10 +193,10 @@ export function AlbumCard({
         >
           {title}
         </span>
-        {creator && onOpenCircle && (
-          <CircleLink name={creator} onOpen={onOpenCircle} />
+        {creator && onOpenTimeline && (
+          <TimelineLink name={creator} onOpen={onOpenTimeline} />
         )}
-        {creator && !onOpenCircle && (
+        {creator && !onOpenTimeline && (
           <span
             className="work-card-meta"
             title={creator}
@@ -222,8 +222,8 @@ export function AlbumCard({
   );
 }
 
-/** Open a circle independently of the album containing its credit. */
-export function CircleLink({
+/** Open the credited creator’s timeline independently of the album. */
+export function TimelineLink({
   name,
   onOpen,
 }: {
@@ -233,7 +233,7 @@ export function CircleLink({
   return (
     <button
       type="button"
-      className="circle-link"
+      className="timeline-link"
       aria-label={`查看 ${name} 的专辑时间线`}
       title={`${name} · 专辑时间线`}
       onClick={(event) => {
