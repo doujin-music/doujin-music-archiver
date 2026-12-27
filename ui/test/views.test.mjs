@@ -15,7 +15,8 @@ const vite = await createServer({
 after(() => vite.close());
 
 async function renderView(name, props) {
-  const module = await vite.ssrLoadModule(`/src/components/${name}.tsx`);
+  const directory = name === "RightDrawer" ? "details" : "views";
+  const module = await vite.ssrLoadModule(`/src/${directory}/${name}.tsx`);
   return renderToStaticMarkup(createElement(module[name], props));
 }
 
@@ -121,6 +122,62 @@ test("专辑艺术家仅参与歌手筛选，不作为社团", async () => {
   assert.doesNotMatch(byCircle, /查看 冬/);
 });
 
+test("社团和歌手可手输或预选，联想匹配别名、假名和半角字符", async () => {
+  const { suggestCredits, archiveChoices } =
+    await vite.ssrLoadModule("/src/search.ts");
+  const choices = archiveChoices(archive.plan.albums);
+  assert.deepEqual(suggestCredits("", choices.circle), ["Spring"]);
+  assert.deepEqual(suggestCredits("Ｌｕ", choices.artist), ["Luna"]);
+  assert.deepEqual(
+    suggestCredits("樱", ["夏の桜", "桜庭", "樱庭", "桜", "  ", "ミク"]),
+    ["桜", "桜庭", "夏の桜"],
+  );
+  assert.deepEqual(suggestCredits("みく", ["ﾐｸ", "ミク"]), ["ﾐｸ"]);
+  const html = await renderView("ArchiveTracksView", archive);
+  assert.equal(html.match(/role="combobox"/g)?.length, 2);
+  assert.equal(html.match(/aria-autocomplete="list"/g)?.length, 2);
+});
+
+test("作者预选保留不同职务和署名标点，分轨命中时优先当前分轨", async () => {
+  const { catalogChoices, suggestCredits } =
+    await vite.ssrLoadModule("/src/search.ts");
+  const choices = catalogChoices([
+    {
+      circle: "凋叶棕",
+      album_artist: "Various artists",
+      credits: [
+        { role: "vocalist", name: "めらみぽっぷ" },
+        { role: "composer", name: "作曲者" },
+        { role: "label", name: "Studio, Jr." },
+      ],
+      search_match: { field: "original_artist", value: "原作者" },
+    },
+    {
+      album_artist: "另一位专辑作者",
+      credits: [{ role: "illustrator", name: "封面作者" }],
+      search_match: { field: "artist", value: "Mika feat. nomico / Luna" },
+    },
+    { album_artist: "Luna", credits: [{ role: "artist", name: "Luna" }] },
+    {
+      credits: [{ role: "arranger", name: "编曲者" }],
+      search_match: { field: "album_artist", value: "编曲者" },
+    },
+  ]);
+  assert.deepEqual(suggestCredits("凋葉", choices.circle), ["凋叶棕"]);
+  assert.deepEqual(suggestCredits("nom", choices.artist), ["nomico"]);
+  assert.deepEqual(suggestCredits("Jr.", choices.artist), ["Studio, Jr."]);
+  assert.deepEqual(suggestCredits("", choices.artist), [
+    "Luna",
+    "めらみぽっぷ",
+    "作曲者",
+    "Studio, Jr.",
+    "Mika",
+    "nomico",
+    "编曲者",
+  ]);
+  assert.deepEqual(suggestCredits("不匹配", choices.artist), []);
+});
+
 test("无搜索结果和没有归档计划显示不同操作", async () => {
   const filtered = await renderView("ArchiveTracksView", {
     ...archive,
@@ -193,9 +250,93 @@ test("曲库详情没有社团时保留专辑艺术家和流媒体入口", async
       },
     },
   });
+  assert.match(html, /<dialog[^>]*aria-label="专辑详情"/);
+  assert.doesNotMatch(html, /<aside/);
   assert.match(html, /aria-label="按专辑艺术家筛选 Spring"/);
   assert.doesNotMatch(html, /按社团筛选/);
   assert.match(html, /查找流媒体/);
+});
+
+test("专辑在分组前预览八条，保留同名多职和未归类的原始职务", async () => {
+  const album = {
+    provider: "vocadb",
+    album_id: "10",
+    title: "サクラ",
+    track_count: 1,
+    label: "Moon",
+    publisher: "Moon",
+    album_artist: "A, B feat. C",
+    duration_seconds: 3601,
+    credits: [
+      { name: "A", role: "composer", artist_id: "1" },
+      { name: "A", role: "arranger", artist_id: "1" },
+      { name: "B", role: "composer", artist_id: "2" },
+      { name: "Moon", role: "label", artist_id: "3" },
+      { name: "D", role: "other", raw_role: "乐谱校对" },
+      { name: "E", role: "session" },
+      { name: "F", role: "lyricist" },
+      { name: "G", role: "vocalist" },
+      { name: "Ninth", role: "vocalist" },
+    ],
+  };
+  const html = await renderView("RightDrawer", {
+    selection: { kind: "catalog", album },
+  });
+  assert.equal(html.match(/<dt>作曲<\/dt>/g)?.length, 1);
+  assert.equal(html.match(/<dt>厂牌<\/dt>/g)?.length, 1);
+  assert.match(html, /<dt>发行商<\/dt><dd>Moon<\/dd>/);
+  assert.match(html, /按专辑艺术家筛选 C/);
+  assert.doesNotMatch(html, /按专辑艺术家筛选 [AB]|Ninth/);
+  assert.match(html, /查看资料 · 作曲 A.*查看资料 · 作曲 B.*查看资料 · 编曲 A/);
+  assert.match(html, /按署名检索 · 乐谱校对 D.*按署名检索 · session E/);
+  assert.match(html, /展开全部 9 条署名/);
+  assert.match(html, /1:00:01/);
+  assert.match(html, /lang="ja">サクラ/);
+});
+
+test("按来源和编号读取作者作品，拒绝错误身份，职务与排序独立", async (t) => {
+  const { fetchArtistPage } = await vite.ssrLoadModule("/src/api.ts");
+  const requests = [];
+  const query = {
+    provider: "vocadb",
+    artistId: "9 +/名",
+    role: "composer",
+    sort: "release_asc",
+    limit: 24,
+    offset: 24,
+  };
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog/artist");
+    requests.push(Object.fromEntries(url.searchParams));
+    return Response.json({
+      artist: { name: "A", provider: "vocadb", artist_id: query.artistId },
+      roles: [{ role: "composer", album_count: 24 }],
+      items: [],
+      offset: 24,
+      total: 24,
+      limit: 24,
+    });
+  });
+  const { signal } = new AbortController();
+  await fetchArtistPage(query, signal);
+  assert.deepEqual(requests[0], {
+    provider: "vocadb",
+    artist_id: query.artistId,
+    role: "composer",
+    sort: "release_asc",
+    offset: "24",
+    limit: "24",
+  });
+  await assert.rejects(
+    fetchArtistPage(
+      { ...query, provider: "bangumi", role: "", sort: "release_desc" },
+      signal,
+    ),
+    /资料与请求不符/,
+  );
+  assert.equal(requests[1].role, undefined);
+  assert.equal(requests[1].sort, undefined);
 });
 
 test("曲库和别名查询传递取消信号并保留搜索词中的特殊字符", async (t) => {
@@ -224,6 +365,40 @@ test("曲库和别名查询传递取消信号并保留搜索词中的特殊字�
   assert.deepEqual(requests, [
     ["/api/aliases", params],
     ["/api/catalog", { ...params, circle: "海", artist: "Luna" }],
+  ]);
+});
+
+test("公开曲库只向配置的 HTTPS 根地址请求专辑和分轨", async (t) => {
+  const origin = "https://music.example.org";
+  const pages = await createServer({
+    ...vite.config.inlineConfig,
+    define: {
+      "import.meta.env.VITE_CATALOG_API_BASE": JSON.stringify(origin + "/"),
+    },
+  });
+  t.after(() => pages.close());
+  const api = await pages.ssrLoadModule("/src/api.ts");
+  const { signal } = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    const url = new URL(path);
+    requests.push([options?.method ?? "GET", url.origin, url.pathname]);
+    return Response.json([]);
+  });
+  await api.fetchCatalogPage(
+    { provider: "", q: "", circle: "", artist: "", limit: 50, offset: 0 },
+    signal,
+  );
+  await api.fetchCatalogTracks("touhoudb", "150");
+  await assert.rejects(api.fetchUiState(signal), /只读曲库/);
+  await assert.rejects(
+    api.fetchStreamingLinks({ album: "冬" }, signal),
+    /只读曲库/,
+  );
+  await assert.rejects(api.executeApply(), /只读曲库/);
+  assert.deepEqual(requests, [
+    ["GET", origin, "/api/catalog"],
+    ["GET", origin, "/api/catalog/tracks"],
   ]);
 });
 
@@ -373,7 +548,7 @@ test("曲库区分没有匹配署名与没有入库数据", async () => {
   ]) {
     const html = await renderView("CatalogView", { ...catalog, credits });
     assert.match(html, /aria-label="社团筛选"/);
-    assert.match(html, /aria-label="歌手筛选"/);
+    assert.match(html, /aria-label="作者筛选"/);
     assert.match(html, /暂无匹配专辑/);
   }
   const empty = await renderView("CatalogView", {
@@ -410,6 +585,26 @@ const catalogSearch = {
   credits: { circle: "", artist: "" },
   viewMode: "grid",
 };
+
+test("曲库按 musicbrainz 筛选，网格与表格都显示 MusicBrainz", async () => {
+  const album = {
+    provider: "musicbrainz",
+    album_id: "f988293f-6b9c-4824-a901-26778394de5a",
+    title: "The Bible",
+    album_artist: "KOTOKO",
+    track_count: 136,
+  };
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("CatalogView", {
+      ...catalogSearch,
+      viewMode,
+      provider: album.provider,
+      page: { offset: 0, limit: 50, total: 1, items: [album] },
+    });
+    assert.match(html, /value="musicbrainz" selected="">MusicBrainz<\/option>/);
+    assert.match(html, /class="tag tag-info">MusicBrainz<\/span>/);
+  }
+});
 
 test("网格与表格保留选定的发行排序及后端的作品顺序", async () => {
   const first = {
@@ -518,4 +713,196 @@ test("已显示的社团名称不再额外占用命中行", async () => {
   });
   assert.match(html, /Spring/);
   assert.doesNotMatch(html, /catalog-match/);
+});
+
+test("时间线只关联同名社团的编号，忽略厂牌和联合署名", async () => {
+  const { albumCircle } = await vite.ssrLoadModule("/src/timeline.ts");
+  const album = {
+    provider: "touhoudb",
+    circle: " Spring ",
+    credits: [
+      { name: "Spring", role: "label", artist_id: "1" },
+      { name: "Spring Music", role: "circle", artist_id: "2" },
+    ],
+  };
+  const source = { provider: album.provider, name: "Spring" };
+  assert.equal(albumCircle({ ...album, circle: " " }), null);
+  assert.deepEqual(albumCircle(album), source);
+  album.credits.push({ name: "ＳＰＲＩＮＧ", role: "circle", artist_id: "3" });
+  assert.deepEqual(albumCircle(album), { ...source, artistId: "3" });
+});
+
+test("时间线按社团编号读取一页，保留合作专辑及发行顺序", async (t) => {
+  const { fetchCircleReleases } = await vite.ssrLoadModule("/src/timeline.ts");
+  const source = { provider: "touhoudb", name: "春", artistId: "42" };
+  const items = [
+    { provider: source.provider, circle: "冬", release_date: "2019-03" },
+    { provider: source.provider, circle: "春", release_date: null },
+  ];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog/artist");
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      provider: source.provider,
+      artist_id: source.artistId,
+      role: "circle",
+      sort: "release_asc",
+      offset: "200",
+      limit: "200",
+    });
+    return Response.json({
+      artist: { provider: source.provider, name: "Spring", artist_id: "42" },
+      roles: [{ role: "circle", album_count: 202 }],
+      items,
+      offset: 200,
+      limit: 200,
+      total: 202,
+    });
+  });
+  const { signal } = new AbortController();
+  assert.deepEqual(await fetchCircleReleases(source, 200, signal), {
+    albums: items,
+    nextOffset: null,
+  });
+});
+
+test("按名加载时间线排除近似社团，整页被过滤也可继续", async (t) => {
+  const { fetchCircleReleases } = await vite.ssrLoadModule("/src/timeline.ts");
+  const source = { provider: "bangumi", name: "Spring" };
+  const exact = { provider: source.provider, circle: " Ｓｐｒｉｎｇ " };
+  const similar = { provider: source.provider, circle: "Spring Music" };
+  const fetchPage = t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog");
+    assert.equal(url.searchParams.get("provider"), source.provider);
+    assert.equal(url.searchParams.get("circle"), source.name);
+    assert.equal(url.searchParams.get("sort"), "release_asc");
+    const offset = Number(url.searchParams.get("offset"));
+    const items = offset ? [similar, exact] : Array(200).fill(similar);
+    return Response.json({ items, offset, limit: 200, total: 202 });
+  });
+  const { signal } = new AbortController();
+  const first = await fetchCircleReleases(source, 0, signal);
+  assert.deepEqual(first, { albums: [], nextOffset: 200 });
+  assert.equal(fetchPage.mock.callCount(), 1);
+  assert.deepEqual(
+    await fetchCircleReleases(source, first.nextOffset, signal),
+    {
+      albums: [exact],
+      nextOffset: null,
+    },
+  );
+});
+
+test("网格、表格和专辑详情分别提供社团时间线入口", async () => {
+  const album = {
+    provider: "touhoudb",
+    album_id: "42",
+    title: "春",
+    circle: "Spring",
+    track_count: 2,
+  };
+  const label = /aria-label="查看 Spring 的专辑时间线"/;
+  for (const viewMode of ["grid", "table"]) {
+    const html = await renderView("CatalogView", {
+      ...catalogSearch,
+      viewMode,
+      page: { offset: 0, limit: 50, total: 1, items: [album] },
+    });
+    assert.match(html, label);
+  }
+  const details = await renderView("RightDrawer", {
+    selection: { kind: "catalog", album },
+  });
+  assert.match(details, label);
+  assert.match(details, /aria-label="按社团筛选 Spring"/);
+});
+
+test("收起专辑时重新测量封面位置，适应打开后旋转屏幕", async () => {
+  const { animateAlbum } = await vite.ssrLoadModule(
+    "/src/details/albumMotion.ts",
+  );
+  const dialog = {
+    getBoundingClientRect: () => ({
+      left: 100,
+      top: 20,
+      right: 500,
+      bottom: 700,
+    }),
+    querySelector: () => ({
+      getBoundingClientRect: () => ({
+        left: 130,
+        top: 100,
+        right: 230,
+        bottom: 200,
+        width: 100,
+        height: 100,
+      }),
+    }),
+    animate: (frames) => frames,
+  };
+  const source = { left: 30, top: 80, width: 150, height: 150 };
+  const origin = { getBoundingClientRect: () => source };
+  const entry = animateAlbum(dialog, origin, "open");
+  assert.equal(entry[0].transform, "translate(-115px, -60px) scale(1.5, 1.5)");
+  source.left = 360;
+  const exit = animateAlbum(dialog, origin, "close");
+  assert.deepEqual(exit[0], entry[1]);
+  assert.equal(exit[1].transform, "translate(215px, -60px) scale(1.5, 1.5)");
+});
+
+test("专辑详情按需读取相关专辑，按来源与编号传参", async (t) => {
+  const { fetchRelatedAlbums } = await vite.ssrLoadModule("/src/api.ts");
+  const album = {
+    provider: "touhoudb",
+    album_id: "1 +/名",
+    title: "冬",
+    track_count: 2,
+  };
+  const match = {
+    album: { ...album, album_id: "2", title: "雪" },
+    shared: [{ name: "A", role: "composer", artist_id: "9" }],
+  };
+  const fetch = t.mock.method(globalThis, "fetch", async (path) => {
+    const url = new URL(path, "https://example.org");
+    assert.equal(url.pathname, "/api/catalog/related");
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      provider: album.provider,
+      album_id: album.album_id,
+    });
+    return Response.json([match]);
+  });
+  const html = await renderView("RightDrawer", {
+    selection: { kind: "catalog", album },
+  });
+  assert.match(html, /<details class="related-albums">/);
+  assert.equal(fetch.mock.callCount(), 0);
+  const albums = await fetchRelatedAlbums(
+    album.provider,
+    album.album_id,
+    new AbortController().signal,
+  );
+  assert.deepEqual(albums, [match]);
+});
+
+test("相关专辑排除自身、跨站条目、重复结果和空署名", async (t) => {
+  const { fetchRelatedAlbums } = await vite.ssrLoadModule("/src/api.ts");
+  const album = { provider: "touhoudb", album_id: "2", title: "冬" };
+  const match = {
+    album,
+    shared: [{ name: "A", artist_id: "3", role: "composer" }],
+  };
+  let result = [];
+  t.mock.method(globalThis, "fetch", async () => Response.json(result));
+  const query = () =>
+    fetchRelatedAlbums("touhoudb", "1", new AbortController().signal);
+  assert.deepEqual(await query(), []);
+  for (result of [
+    [{ ...match, album: { ...album, album_id: "1" } }],
+    [{ ...match, album: { ...album, provider: "vocadb" } }],
+    [match, match],
+    [{ ...match, shared: [] }],
+  ]) {
+    await assert.rejects(query(), /共同署名与请求不符/);
+  }
 });

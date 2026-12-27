@@ -12,6 +12,44 @@
   margin-bottom: 16px;
 }
 
+.search-hint {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  font-size: clamp(21px, 2.2vw, 30px);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.search-hint span,
+.timeline-status[role="status"] span {
+  letter-spacing: -0.35em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .search-hint span,
+  .timeline-status[role="status"] span {
+    animation: type-dots 1.6s steps(3, end) infinite;
+  }
+}
+
+/* Reveal one punctuation mark per step without changing the text width. */
+@keyframes type-dots {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  75%,
+  to {
+    clip-path: inset(0 0% 0 0);
+  }
+}
+
 .filter-strip :is(select, button, input) {
   height: 34px;
 }
@@ -24,7 +62,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
-  width: min(320px, 100%);
+  width: min(430px, 100%);
 }
 
 .credit-filter,
@@ -36,6 +74,7 @@
 }
 
 .credit-filter {
+  position: relative;
   flex: 1 1 128px;
   height: 34px;
   padding: 0 4px 0 9px;
@@ -54,6 +93,7 @@
   height: 100%;
   color: var(--muted);
   white-space: nowrap;
+  cursor: text;
 }
 
 .credit-filter input {
@@ -63,8 +103,23 @@
   color: var(--text);
   padding: 0;
   border: 0;
-  outline-color: transparent;
+  outline: none;
+  text-overflow: ellipsis;
   background: transparent;
+}
+
+.credit-filter input::placeholder {
+  color: var(--muted);
+}
+
+.credit-filter label .icon {
+  margin-right: 4px;
+  transform: rotate(90deg);
+  cursor: pointer;
+}
+
+.credit-filter label:has([aria-expanded="true"]) .icon {
+  transform: rotate(-90deg);
 }
 
 .credit-filter .icon-button {
@@ -75,6 +130,64 @@
 .credit-filter .icon {
   width: 15px;
   height: 15px;
+}
+
+.credit-menu {
+  position: absolute;
+  z-index: 5;
+  inset: calc(100% + 6px) auto auto -1px;
+  width: min(290px, 100vw - 2 * var(--content-padding));
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px -6px var(--shadow);
+  padding: 5px;
+}
+
+.credit-filter:last-child .credit-menu {
+  left: auto;
+  right: -1px;
+}
+
+.credit-menu ul {
+  max-height: min(300px, 35dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.credit-menu li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.credit-menu li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.credit-menu li .icon {
+  opacity: 0.65;
+}
+
+.credit-menu li:hover {
+  background: var(--panel-alt);
+}
+
+.credit-menu li[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.credit-menu p {
+  padding: 8px 10px;
+  color: var(--muted);
 }
 
 .aliases-form input {
@@ -242,6 +355,7 @@
 }
 
 .work-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -249,14 +363,64 @@
   min-width: 0;
   padding: 0;
   background: var(--panel);
+  border: 1px solid var(--border);
   border-radius: 13px;
   text-align: left;
   transform: none;
 }
 
-.work-card:is(:hover, :focus-visible, .selected) {
+.work-card:is(:hover, :focus-within, .selected) {
   border-color: var(--accent);
   box-shadow: 0 8px 18px -10px var(--shadow);
+}
+
+.work-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  box-shadow: none;
+  outline-offset: -3px;
+}
+
+.circle-link {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+}
+
+.circle-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.circle-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.circle-link:is(:hover, :focus-visible) {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .circle-link {
+    min-height: 40px;
+  }
 }
 
 .work-cover {
@@ -286,7 +450,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(#0d0d1433, transparent 35%, #0d0d145c);
+  background: linear-gradient(#0002, transparent 35%, #0004);
 }
 
 .cover-open {
@@ -300,7 +464,7 @@
   height: 39px;
   border: 1px solid #ffffff6b;
   border-radius: 50%;
-  background: #1817209e;
+  background: #1010109e;
   color: white;
   backdrop-filter: blur(8px);
   transition:
@@ -308,7 +472,7 @@
     color 160ms;
 }
 
-.work-card:is(:hover, :focus-visible) .cover-open {
+.work-card:is(:hover, :focus-within) .cover-open {
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
@@ -428,7 +592,19 @@
 
 @media (max-width: 760px) {
   .credit-inputs {
+    position: relative;
     width: 100%;
+  }
+  .credit-filter {
+    position: static;
+    flex-basis: 0;
+  }
+  .credit-menu {
+    width: min(290px, 100%);
+  }
+  .credit-menu li {
+    min-height: 44px;
+    font-size: 14px;
   }
   .credit-filter input {
     font-size: 16px;

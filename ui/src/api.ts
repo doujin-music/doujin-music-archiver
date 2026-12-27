@@ -1,6 +1,7 @@
 import type {
   ApplyReport,
   ArchivePlan,
+  ArtistPage,
   CatalogAlbumRow,
   CatalogSort,
   CatalogTrackRow,
@@ -9,10 +10,23 @@ import type {
   OutputAudioFormat,
   PagedResponse,
   ProviderKind,
+  RelatedAlbum,
   StreamingQuery,
   StreamingResult,
   UiStatePayload,
 } from "./types";
+
+const apiBase = import.meta.env.VITE_CATALOG_API_BASE;
+export const CATALOG_ONLY = apiBase !== undefined;
+const catalogRoot = (apiBase ?? "").replace(/\/$/, "") + "/api/catalog";
+const ARTIST_TIMEOUT_MS = 30000;
+const RELATED_LIMIT = 10;
+
+/** Keep local console requests out of a public catalog build. */
+function fetchConsole(path: string, options?: RequestInit): Promise<Response> {
+  if (CATALOG_ONLY) throw new Error("只读曲库不提供管理和流媒体接口");
+  return fetch(path, options);
+}
 
 async function readJson<T>(res: Response): Promise<T> {
   const data = await res.json();
@@ -30,7 +44,7 @@ async function readJson<T>(res: Response): Promise<T> {
 export async function fetchUiState(
   signal: AbortSignal,
 ): Promise<UiStatePayload> {
-  const res = await fetch("/api/state", { signal });
+  const res = await fetchConsole("/api/state", { signal });
   return readJson<UiStatePayload>(res);
 }
 
@@ -83,8 +97,98 @@ export async function fetchCatalogPage(
     offset: String(params.offset),
   });
   if (params.sort) qs.set("sort", params.sort);
-  const res = await fetch(`/api/catalog?${qs.toString()}`, { signal });
+  const res = await fetch(`${catalogRoot}?${qs}`, { signal });
   return readJson<PagedResponse<CatalogAlbumRow>>(res);
+}
+
+interface ArtistQuery {
+  provider: string;
+  artistId: string;
+  role: string;
+  sort: "release_desc" | "release_asc";
+  limit: number;
+  offset: number;
+}
+
+/** Resolve an exact source identity, independently of the credited name. */
+export async function fetchArtistPage(
+  query: ArtistQuery,
+  signal: AbortSignal,
+): Promise<ArtistPage> {
+  const qs = new URLSearchParams({
+    provider: query.provider,
+    artist_id: query.artistId,
+    limit: String(query.limit),
+    offset: String(query.offset),
+  });
+  if (query.role) qs.set("role", query.role);
+  if (query.sort === "release_asc") qs.set("sort", query.sort);
+  const response = await fetch(`${catalogRoot}/artist?${qs}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ARTIST_TIMEOUT_MS)]),
+  });
+  const page = await readJson<ArtistPage>(response);
+  if (
+    page?.artist?.provider !== query.provider ||
+    page.artist.artist_id !== query.artistId ||
+    !page.artist.name?.trim() ||
+    page.offset !== query.offset ||
+    !Number.isInteger(page.limit) ||
+    page.limit <= 0 ||
+    !Number.isInteger(page.total) ||
+    page.total < 0 ||
+    !Array.isArray(page.roles) ||
+    !page.roles.every(
+      ({ role, album_count }) =>
+        role?.trim() && Number.isInteger(album_count) && album_count >= 0,
+    ) ||
+    !Array.isArray(page.items) ||
+    !page.items.every((album) => album.provider === query.provider)
+  ) {
+    throw new Error("曲库返回的署名资料与请求不符");
+  }
+  return page;
+}
+
+/** Query shared credits within one source, rejecting unrelated album identities. */
+export async function fetchRelatedAlbums(
+  provider: string,
+  albumId: string,
+  signal: AbortSignal,
+): Promise<RelatedAlbum[]> {
+  const params = new URLSearchParams({ provider, album_id: albumId });
+  const response = await fetch(`${catalogRoot}/related?${params}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ARTIST_TIMEOUT_MS)]),
+  });
+  const items = await readJson<RelatedAlbum[]>(response);
+  if (!Array.isArray(items) || items.length > RELATED_LIMIT)
+    throw new Error("相关专辑列表格式有误");
+
+  const seen = new Set([albumId]);
+  for (const item of items) {
+    const album = item?.album;
+    if (
+      album?.provider !== provider ||
+      typeof album.album_id !== "string" ||
+      !album.album_id.trim() ||
+      seen.has(album.album_id) ||
+      typeof album.title !== "string" ||
+      !Array.isArray(item.shared) ||
+      !item.shared.length ||
+      !item.shared.every(
+        (credit) =>
+          typeof credit?.artist_id === "string" &&
+          credit.artist_id.trim() &&
+          typeof credit.name === "string" &&
+          credit.name.trim() &&
+          typeof credit.role === "string" &&
+          credit.role.trim(),
+      )
+    ) {
+      throw new Error("相关专辑或共同署名与请求不符");
+    }
+    seen.add(album.album_id);
+  }
+  return items;
 }
 
 function isStreamingResult(value: unknown): value is StreamingResult {
@@ -115,7 +219,7 @@ export async function fetchStreamingLinks(
   if (title) qs.set("title", title);
   if (artist) qs.set("artist", artist);
   if (circle) qs.set("circle", circle);
-  const res = await fetch(`/api/streaming?${qs}`, { signal });
+  const res = await fetchConsole(`/api/streaming?${qs}`, { signal });
   const results = await readJson<unknown>(res);
   if (!Array.isArray(results) || !results.every(isStreamingResult)) {
     throw new Error("流媒体查询返回了无效的结果");
@@ -128,7 +232,7 @@ export async function fetchCatalogTracks(
   albumId: string,
 ): Promise<CatalogTrackRow[]> {
   const qs = new URLSearchParams({ provider, album_id: albumId });
-  const res = await fetch(`/api/catalog/tracks?${qs.toString()}`);
+  const res = await fetch(`${catalogRoot}/tracks?${qs}`);
   return readJson<CatalogTrackRow[]>(res);
 }
 
@@ -148,22 +252,22 @@ export async function fetchAliasesPage(
     limit: String(params.limit),
     offset: String(params.offset),
   });
-  const res = await fetch(`/api/aliases?${qs.toString()}`, { signal });
+  const res = await fetchConsole(`/api/aliases?${qs.toString()}`, { signal });
   return readJson<PagedResponse<CircleAliasEntry>>(res);
 }
 
 export async function rebuildPlan(): Promise<ArchivePlan> {
-  const res = await fetch("/api/plan", { method: "POST" });
+  const res = await fetchConsole("/api/plan", { method: "POST" });
   return readJson<ArchivePlan>(res);
 }
 
 export async function executeApply(): Promise<ApplyReport> {
-  const res = await fetch("/api/apply", { method: "POST" });
+  const res = await fetchConsole("/api/apply", { method: "POST" });
   return readJson<ApplyReport>(res);
 }
 
 export async function triggerIncrementalSync(): Promise<{ status: string }> {
-  const res = await fetch("/api/sync/incremental", { method: "POST" });
+  const res = await fetchConsole("/api/sync/incremental", { method: "POST" });
   return readJson<{ status: string }>(res);
 }
 
@@ -171,7 +275,7 @@ export async function saveCircleAlias(
   canonical: string,
   aliases: string[],
 ): Promise<void> {
-  const res = await fetch("/api/aliases", {
+  const res = await fetchConsole("/api/aliases", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ canonical, aliases }),
@@ -187,7 +291,7 @@ export async function updateServerConfig(payload: {
   offline: boolean;
   rebuild_plan: boolean;
 }): Promise<{ ok: boolean; plan?: ArchivePlan }> {
-  const res = await fetch("/api/config", {
+  const res = await fetchConsole("/api/config", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -204,9 +308,12 @@ export function formatCueSec(sec?: number | null): string {
 
 export function formatDurationSec(sec?: number | null): string {
   if (!sec || sec <= 0) return "—";
-  const mins = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return `${mins}:${String(rem).padStart(2, "0")}`;
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  if (mins < 60) return `${mins}:${seconds}`;
+  const minutes = String(mins % 60).padStart(2, "0");
+  return `${Math.floor(mins / 60)}:${minutes}:${seconds}`;
 }
 
 export function formatEta(sec?: number | null): string {

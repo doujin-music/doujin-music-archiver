@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { formatCueSec } from "../api";
-import { createArchiveMatcher, indexArchiveAlbum } from "../search";
+import { textLanguage } from "../language";
+import {
+  archiveChoices,
+  createArchiveMatcher,
+  indexArchiveAlbum,
+} from "../search";
 import type { AlbumPlan, ArchivePlan, PlannedTrack } from "../types";
 import {
   AlbumCard,
@@ -9,8 +14,8 @@ import {
   EmptyState,
   PageHeading,
   type ViewOptions,
-} from "./LibraryControls";
-import { ActionButton } from "./MotionControls";
+} from "../components/LibraryControls";
+import { ActionButton } from "../components/MotionControls";
 
 interface Props extends ViewOptions, CreditFilterProps {
   archivedCount: number;
@@ -44,6 +49,7 @@ export function ArchiveTracksView({
     () => plan?.albums.map(indexArchiveAlbum) ?? [],
     [plan],
   );
+  const choices = useMemo(() => archiveChoices(plan?.albums ?? []), [plan]);
 
   const rows = useMemo(() => {
     const matches = createArchiveMatcher(keyword, credits);
@@ -228,7 +234,11 @@ export function ArchiveTracksView({
           </option>
         </select>
 
-        <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
+        <CreditInputs
+          credits={credits}
+          choices={choices}
+          onCreditsChange={onCreditsChange}
+        />
 
         <div className="kpis">
           <span className="kpi">
@@ -293,7 +303,11 @@ export function ArchiveTracksView({
                     <td
                       title={`${tags.title}${tags.artist ? ` — ${tags.artist}` : ""}`}
                     >
-                      <button type="button" className="item-title">
+                      <button
+                        type="button"
+                        className="item-title"
+                        lang={textLanguage(tags.title)}
+                      >
                         {tags.title}
                       </button>
                       {(r.cueRepaired || r.folderRepaired) && (
@@ -310,14 +324,20 @@ export function ArchiveTracksView({
                     </td>
                     <td
                       title={r.origTip}
+                      lang={textLanguage(r.origText)}
                       className={r.origText ? undefined : "muted"}
                     >
                       {r.origText || "—"}
                     </td>
-                    <td title={r.circleTip}>
+                    <td
+                      title={r.circleTip}
+                      lang={textLanguage(tags.circle || tags.album_artist)}
+                    >
                       {tags.circle || tags.album_artist || "—"}
                     </td>
-                    <td title={r.albumTip}>{r.albumDisplay}</td>
+                    <td title={r.albumTip} lang={textLanguage(r.albumDisplay)}>
+                      {r.albumDisplay}
+                    </td>
                     <td className="mono muted" title={trk.source_file}>
                       {r.splitText}
                     </td>

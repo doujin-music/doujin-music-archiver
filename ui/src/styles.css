@@ -1,20 +1,41 @@
+@font-face {
+  font-family: Quicksand;
+  src: url("/fonts/Quicksand.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: ChillRoundF;
+  src: url("/fonts/ChillRoundF.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Zen Maru Gothic";
+  src: url("/fonts/ZenMaruGothic-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  --bg: #13141b;
-  --text: #f0eef8;
-  --muted: #a5a5ba;
-  --sidebar: #171821;
-  --panel: #1d1f29;
-  --panel-alt: #242631;
-  --surface-glass: #171821e8;
-  --border: #323443;
-  --shadow: #08081288;
-  --accent: #bcafff;
-  --accent-dim: #aa98fa22;
-  --on-accent: #241b42;
-  --positive: #a9dfbb;
-  --warning: #f8d18a;
-  --danger: #ffc0c4;
+  --bg: #0c0c0c;
+  --text: #f5f5f5;
+  --muted: #ababab;
+  --sidebar: #111;
+  --panel: #181818;
+  --panel-alt: #242424;
+  --surface-glass: #111111ed;
+  --border: #353535;
+  --shadow: #0009;
+  --accent: #fff;
+  --accent-dim: #ffffff17;
+  --on-accent: #0c0c0c;
+  --positive: var(--text);
+  --warning: var(--text);
+  --danger: var(--accent);
   --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --content-padding: clamp(20px, 2.4vw, 36px);
   --sidebar-collapsed: 68px;
@@ -23,21 +44,23 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f6f5fa;
-  --text: #232132;
-  --muted: #625e75;
-  --sidebar: #eeedf5;
+  --bg: #fafafa;
+  --text: #171717;
+  --muted: #626262;
+  --sidebar: #f4f4f4;
   --panel: #fff;
-  --panel-alt: #f0eef7;
-  --surface-glass: #f7f6fceb;
-  --border: #dcd8e9;
-  --shadow: #25203d25;
-  --accent: #6446bd;
-  --accent-dim: #6446bd17;
+  --panel-alt: #f2f2f2;
+  --surface-glass: #ffffffed;
+  --border: #dedede;
+  --shadow: #0002;
+  --accent: #111;
+  --accent-dim: #00000010;
   --on-accent: #fff;
-  --positive: #256844;
-  --warning: #805315;
-  --danger: #a23240;
+}
+
+::selection {
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 * {
@@ -51,14 +74,14 @@ body {
   color: var(--text);
   background: var(--bg);
   font:
-    13px/1.5 Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Hiragino Sans",
-    Meiryo,
+    500 13px/1.5 Quicksand,
+    ChillRoundF,
+    "Zen Maru Gothic",
     sans-serif;
+}
+
+[lang="ja"] {
+  font-family: Quicksand, "Zen Maru Gothic", ChillRoundF, sans-serif;
 }
 
 a {
@@ -71,11 +94,8 @@ a {
 }
 
 .mono {
-  font:
-    11px/1.5 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .icon {
@@ -83,6 +103,11 @@ a {
   width: 18px;
   height: 18px;
   flex: none;
+}
+
+textarea,
+option {
+  font: inherit;
 }
 
 button,
@@ -313,11 +338,18 @@ button.active {
   color: var(--text);
 }
 
-.nav-item[aria-current],
-.view-toggle .icon-button[aria-pressed="true"] {
+.nav-item[aria-current] {
   color: var(--accent);
   background: transparent;
   border-color: transparent;
+}
+
+.view-toggle .icon-button[aria-pressed="true"] {
+  color: var(--on-accent);
+}
+
+.view-toggle .selection-highlight {
+  background: var(--accent);
 }
 
 .nav-item,
@@ -478,6 +510,7 @@ button.active {
 .task-bar[role="alert"],
 .error-message {
   color: var(--danger);
+  font-weight: 600;
 }
 
 .page-content {
@@ -563,6 +596,9 @@ button.active {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 2px 8px;
     padding-block: 10px;
+  }
+  .topbar:has(> .search-box:first-child) {
+    display: flex;
   }
   .search-box input {
     font-size: 16px;

@@ -1,16 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import { formatEta } from "../api";
+import { createPortal } from "react-dom";
+import { CATALOG_ONLY, fetchCatalogPage, formatEta } from "../api";
+import { creditLabel, providerLabel } from "../credits";
+import { textLanguage } from "../language";
+import { catalogChoices } from "../search";
+import { albumCircle } from "../timeline";
+import type { CreditChoices } from "../search";
 import type {
   CatalogAlbumRow,
   CatalogSearchMatch,
   CatalogSort,
   CatalogSummary,
+  CircleSource,
   PagedResponse,
   SyncCursorRecord,
 } from "../types";
 import {
   AlbumCard,
+  CircleLink,
   type CreditFilterProps,
   CreditInputs,
   EmptyState,
@@ -18,8 +26,8 @@ import {
   Pagination,
   SourceFilter,
   type ViewOptions,
-} from "./LibraryControls";
-import { ActionButton } from "./MotionControls";
+} from "../components/LibraryControls";
+import { ActionButton } from "../components/MotionControls";
 
 interface Props extends ViewOptions, CreditFilterProps {
   keyword: string;
@@ -34,7 +42,8 @@ interface Props extends ViewOptions, CreditFilterProps {
   onProviderChange: (provider: string) => void;
   onSortChange: (sort: CatalogSort) => void;
   onPageChange: (nextOffset: number) => void;
-  onSelectAlbum: (album: CatalogAlbumRow) => void;
+  onSelectAlbum: (album: CatalogAlbumRow, origin?: HTMLElement) => void;
+  onSelectCircle: (circle: CircleSource) => void;
 }
 
 const SORT_OPTIONS: readonly { value: CatalogSort; label: string }[] = [
@@ -50,29 +59,64 @@ const MATCH_LABELS: Record<CatalogSearchMatch["field"], string> = {
   album_artist: "专辑艺术家",
   event: "展会",
   track: "曲目",
-  artist: "歌手",
+  artist: "作者",
   original_title: "原曲",
   original_artist: "原作者",
   original_work: "原作",
 };
 
-const INDEX_HINT_DELAY_MS = 1500;
+const SEARCH_HINT_DELAY_MS = 1500;
+const PRESET_TIMEOUT_MS = 10000;
 
 function SearchHint(): ReactElement | null {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(
       () => setVisible(true),
-      INDEX_HINT_DELAY_MS,
+      SEARCH_HINT_DELAY_MS,
     );
     return () => window.clearTimeout(timer);
   }, []);
   if (!visible) return null;
-  return (
-    <p className="muted" role="status">
-      首次搜索或同步后需要更新本地索引，大型曲库可能需要一些时间。
-    </p>
+  return createPortal(
+    <p className="search-hint" role="status">
+      少女加载中<span aria-hidden="true">。。。</span>
+    </p>,
+    document.body,
   );
+}
+
+// Recent imports can fill a whole page without a single circle. Sample
+// TouhouDB once on demand, using the cheap unfiltered browse endpoint.
+function useCreditPresets(enabled: boolean): CreditChoices | null {
+  const [presets, setPresets] = useState<CreditChoices | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const request = new AbortController();
+    const params = {
+      provider: "touhoudb",
+      q: "",
+      circle: "",
+      artist: "",
+      limit: 50,
+      offset: 0,
+    };
+    const timer = window.setTimeout(() => {
+      request.abort();
+      console.warn("补充曲库候选超时");
+    }, PRESET_TIMEOUT_MS);
+    fetchCatalogPage(params, request.signal)
+      .then((page) => setPresets(catalogChoices(page.items)))
+      .catch((error: unknown) => {
+        if (!request.signal.aborted) console.warn("无法补充曲库候选", error);
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      window.clearTimeout(timer);
+      request.abort();
+    };
+  }, [enabled]);
+  return presets;
 }
 
 function matchPreview(album: CatalogAlbumRow): ReactElement | null {
@@ -83,18 +127,33 @@ function matchPreview(album: CatalogAlbumRow): ReactElement | null {
   const visible = [album.title, album.catalog_number, creator];
   if (!track && visible.includes(value)) return null;
 
-  const reason = MATCH_LABELS[field] + " " + value;
+  const roles =
+    field === "album_artist"
+      ? album.credits
+          ?.filter((credit) => credit.name === value)
+          .map(creditLabel)
+      : undefined;
+  const reason =
+    (roles?.length ? [...new Set(roles)].join(" / ") : MATCH_LABELS[field]) +
+    " " +
+    value;
   const summary = track
     ? `${track.disc_number}-${String(track.track_number).padStart(2, "0")} · ${track.title}`
     : reason;
   return (
     <span className="catalog-match">
       <span className="catalog-match-line">
-        <span title={summary}>{summary}</span>
+        <span title={summary} lang={textLanguage(summary)}>
+          {summary}
+        </span>
         {count > 1 && <span>另有 {count - 1} 首</span>}
       </span>
       {track && field !== "track" && (
-        <span className="catalog-match-detail" title={reason}>
+        <span
+          className="catalog-match-detail"
+          title={reason}
+          lang={textLanguage(value)}
+        >
           {reason}
         </span>
       )}
@@ -121,6 +180,7 @@ export function CatalogView({
   onSortChange,
   onPageChange,
   onSelectAlbum,
+  onSelectCircle,
 }: Props) {
   const hasRunningCursor = syncCursors.some(
     (c) => c.status === "running" || c.status === "downloading_archive",
@@ -129,12 +189,24 @@ export function CatalogView({
   const expanded = showSync ?? hasRunningCursor;
   const failed = Boolean(loadError) && page.items.length === 0;
   const count = loading ? "搜索中…" : page.total.toLocaleString() + " 张专辑";
-  const filtered = Boolean(
-    keyword.trim() ||
-      provider ||
-      credits.circle.trim() ||
-      credits.artist.trim(),
-  );
+  const scoped = Boolean(keyword.trim() || provider);
+  const hasCircle = Boolean(credits.circle.trim());
+  const hasArtist = Boolean(credits.artist.trim());
+  const filtered = scoped || hasCircle || hasArtist;
+  const [requestedPresets, setRequestedPresets] = useState(false);
+  const presets = useCreditPresets(requestedPresets);
+  const choices = useMemo(() => {
+    const current = catalogChoices(page.items);
+    if (scoped || !presets) return current;
+    return {
+      circle: hasArtist
+        ? current.circle
+        : [...current.circle, ...presets.circle],
+      artist: hasCircle
+        ? current.artist
+        : [...current.artist, ...presets.artist],
+    };
+  }, [page.items, scoped, presets, hasCircle, hasArtist]);
 
   return (
     <>
@@ -159,16 +231,27 @@ export function CatalogView({
             </option>
           ))}
         </select>
-        <CreditInputs credits={credits} onCreditsChange={onCreditsChange} />
-        <ActionButton
-          type="button"
-          disabled={!summary}
-          aria-expanded={expanded}
-          className={expanded ? "active" : undefined}
-          onClick={() => setShowSync(!expanded)}
-        >
-          曲库统计与同步{hasRunningCursor ? " · 同步中" : ""}
-        </ActionButton>
+        <CreditInputs
+          credits={credits}
+          artistLabel="作者"
+          choices={choices}
+          loading={loading}
+          onFocus={() => {
+            if (!filtered) setRequestedPresets(true);
+          }}
+          onCreditsChange={onCreditsChange}
+        />
+        {!CATALOG_ONLY && (
+          <ActionButton
+            type="button"
+            disabled={!summary}
+            aria-expanded={expanded}
+            className={expanded ? "active" : undefined}
+            onClick={() => setShowSync(!expanded)}
+          >
+            曲库统计与同步{hasRunningCursor ? " · 同步中" : ""}
+          </ActionButton>
+        )}
       </div>
       {expanded && summary && (
         <div className="catalog-stats">
@@ -269,7 +352,7 @@ export function CatalogView({
           title={filtered ? "暂无匹配专辑" : "曲库为空"}
           hint={
             filtered
-              ? "试试其他关键词，或调整数据源、社团和歌手筛选。"
+              ? "试试其他关键词，或调整数据源、社团和作者筛选。"
               : "可通过顶部的增量同步更新本地曲库。"
           }
         />
@@ -281,7 +364,7 @@ export function CatalogView({
           >
             <thead>
               <tr>
-                <th style={{ width: 95 }}>数据源</th>
+                <th style={{ width: 104 }}>数据源</th>
                 <th style={{ width: 108 }}>盘号</th>
                 <th>专辑名称</th>
                 <th style={{ width: "22%" }}>社团 / 专辑艺术家</th>
@@ -294,6 +377,9 @@ export function CatalogView({
               {page.items.map((alb) => {
                 const rowKey = `${alb.provider}:${alb.album_id}`;
                 const isSelected = selectedAlbumKey === rowKey;
+                const circle = albumCircle(alb);
+                const creator =
+                  alb.circle || alb.album_artist || providerLabel(alb.provider);
                 return (
                   <tr
                     key={rowKey}
@@ -301,21 +387,34 @@ export function CatalogView({
                     onClick={() => onSelectAlbum(alb)}
                   >
                     <td>
-                      <span className="tag tag-info">{alb.provider}</span>
+                      <span className="tag tag-info">
+                        {providerLabel(alb.provider)}
+                      </span>
                     </td>
                     <td className="mono muted">{alb.catalog_number || "—"}</td>
                     <td title={alb.title}>
                       <button type="button" className="item-title">
-                        <span>{alb.title}</span>
+                        <span lang={textLanguage(alb.title)}>{alb.title}</span>
                         {matchPreview(alb)}
                       </button>
                     </td>
-                    <td title={alb.album_artist || alb.circle || ""}>
-                      {alb.circle || alb.album_artist || "—"}
+                    <td title={creator} lang={textLanguage(creator)}>
+                      {circle ? (
+                        <CircleLink
+                          name={circle.name}
+                          onOpen={() => onSelectCircle(circle)}
+                        />
+                      ) : (
+                        creator
+                      )}
                     </td>
                     <td className="mono">{alb.track_count}</td>
                     <td className="mono muted">{alb.release_date || "—"}</td>
-                    <td className="muted" title={alb.event_name || ""}>
+                    <td
+                      className="muted"
+                      title={alb.event_name || ""}
+                      lang={textLanguage(alb.event_name)}
+                    >
                       {alb.event_name || "—"}
                     </td>
                   </tr>
@@ -328,21 +427,31 @@ export function CatalogView({
         <div className="card-grid" data-sort={sort || undefined}>
           {page.items.map((album) => {
             const key = album.provider + ":" + album.album_id;
+            const circle = albumCircle(album);
             return (
               <AlbumCard
                 key={key}
                 title={album.title}
                 cover={album.cover_url}
                 number={album.catalog_number}
-                creator={album.circle || album.album_artist}
-                badge={<span className="tag tag-info">{album.provider}</span>}
+                creator={
+                  album.circle ||
+                  album.album_artist ||
+                  providerLabel(album.provider)
+                }
+                badge={
+                  <span className="tag tag-info">
+                    {providerLabel(album.provider)}
+                  </span>
+                }
                 tags={[
                   album.track_count + " 轨",
                   album.event_name,
                   album.release_date || (sort ? "日期未知" : null),
                 ]}
                 selected={selectedAlbumKey === key}
-                onOpen={() => onSelectAlbum(album)}
+                onOpen={(origin) => onSelectAlbum(album, origin)}
+                onOpenCircle={circle ? () => onSelectCircle(circle) : undefined}
               >
                 {matchPreview(album)}
               </AlbumCard>

@@ -6,7 +6,7 @@ import type {
   ProviderKind,
   UiStatePayload,
 } from "../types";
-import { ActionButton } from "./MotionControls";
+import { ActionButton } from "../components/MotionControls";
 import "./settings.css";
 
 const ALL_PROVIDERS: ReadonlyArray<{ id: ProviderKind; label: string }> = [

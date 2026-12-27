@@ -1,6 +1,11 @@
-import { useId } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { useId, useRef } from "react";
 import type { ReactElement, ReactNode } from "react";
+import { PROVIDERS } from "../credits";
+import { textLanguage } from "../language";
+import type { CreditChoices } from "../search";
 import type { CreditFilters, ViewMode } from "../types";
+import { CreditInput } from "./CreditInput";
 import { Icon } from "./Icon";
 import { ActionButton, SelectionHighlight } from "./MotionControls";
 import "./library.css";
@@ -99,6 +104,7 @@ export function AlbumCard({
   children,
   selected,
   onOpen,
+  onOpenCircle,
 }: {
   cover?: string | null;
   title: string;
@@ -108,20 +114,25 @@ export function AlbumCard({
   tags: readonly (string | null | undefined)[];
   children?: ReactNode;
   selected: boolean;
-  onOpen: () => void;
-}) {
+  onOpen: (origin?: HTMLElement) => void;
+  onOpenCircle?: () => void;
+}): ReactElement {
   const descriptionId = useId();
+  const artwork = useRef<HTMLSpanElement>(null);
+  const reduceMotion = useReducedMotion();
   return (
-    <ActionButton
-      type="button"
+    <motion.article
       className={selected ? "work-card selected" : "work-card"}
-      aria-label={"查看 " + title}
-      aria-describedby={children ? descriptionId : undefined}
-      whileHover={{ y: -3 }}
-      whileTap={{ y: 0, scale: 0.985 }}
-      onClick={onOpen}
+      whileHover={reduceMotion ? undefined : { y: -3 }}
     >
-      <span className="work-cover">
+      <button
+        type="button"
+        className="work-open"
+        aria-label={"查看 " + title}
+        aria-describedby={children ? descriptionId : undefined}
+        onClick={() => onOpen(artwork.current ?? undefined)}
+      />
+      <span className="work-cover" ref={artwork}>
         <Icon name="headphones" />
         {cover && (
           <img
@@ -145,11 +156,22 @@ export function AlbumCard({
           {number && <span className="mono">{number}</span>}
           {badge}
         </span>
-        <span className="work-card-title" title={title}>
+        <span
+          className="work-card-title"
+          title={title}
+          lang={textLanguage(title)}
+        >
           {title}
         </span>
-        {creator && (
-          <span className="work-card-meta" title={creator}>
+        {creator && onOpenCircle && (
+          <CircleLink name={creator} onOpen={onOpenCircle} />
+        )}
+        {creator && !onOpenCircle && (
+          <span
+            className="work-card-meta"
+            title={creator}
+            lang={textLanguage(creator)}
+          >
             {creator}
           </span>
         )}
@@ -158,53 +180,67 @@ export function AlbumCard({
           {tags.map(
             (tag) =>
               tag && (
-                <span className="tag-pill" key={tag}>
+                <span className="tag-pill" key={tag} lang={textLanguage(tag)}>
                   {tag}
                 </span>
               ),
           )}
         </span>
       </span>
-    </ActionButton>
+    </motion.article>
   );
 }
 
-/** Edit or clear one credit without resetting the other filters. */
+/** Open a circle independently of the album containing its credit. */
+export function CircleLink({
+  name,
+  onOpen,
+}: {
+  name: string;
+  onOpen: () => void;
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      className="circle-link"
+      aria-label={`查看 ${name} 的专辑时间线`}
+      title={`${name} · 专辑时间线`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen();
+      }}
+    >
+      <Icon name="timeline" />
+      <span lang={textLanguage(name)}>{name}</span>
+    </button>
+  );
+}
+
+/** Keep the two credit filters independent while selecting a suggestion. */
 export function CreditInputs({
   credits,
+  choices,
+  artistLabel = "歌手",
+  loading,
+  onFocus,
   onCreditsChange,
-}: CreditFilterProps): ReactElement {
-  function update(field: keyof CreditFilters, value: string): void {
-    onCreditsChange({ ...credits, [field]: value });
-  }
-
+}: CreditFilterProps & {
+  choices: CreditChoices;
+  artistLabel?: "作者" | "歌手";
+  loading?: boolean;
+  onFocus?: () => void;
+}): ReactElement {
   return (
-    <div className="credit-inputs">
+    <div className="credit-inputs" onFocus={onFocus}>
       {CREDIT_FIELDS.map(({ field, label }) => (
-        <div className="credit-filter" key={field}>
-          <label>
-            {label}
-            <input
-              aria-label={label + "筛选"}
-              placeholder="全部"
-              value={credits[field]}
-              onChange={(event) => update(field, event.target.value)}
-            />
-          </label>
-          {credits[field] && (
-            <ActionButton
-              type="button"
-              className="icon-button"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              aria-label={"清除" + label + "筛选"}
-              title={"清除" + label + "筛选"}
-              onClick={() => update(field, "")}
-            >
-              <Icon name="close" />
-            </ActionButton>
-          )}
-        </div>
+        <CreditInput
+          key={field}
+          label={field === "artist" ? artistLabel : label}
+          value={credits[field]}
+          choices={choices[field]}
+          loading={loading}
+          onChange={(value) => onCreditsChange({ ...credits, [field]: value })}
+        />
       ))}
     </div>
   );
@@ -228,10 +264,11 @@ export function SourceFilter({
     >
       <option value="">全部数据源</option>
       {includeManual && <option value="manual">手动钉选</option>}
-      <option value="touhoudb">TouhouDB</option>
-      <option value="vocadb">VocaDB</option>
-      <option value="utaitedb">UtaiteDB</option>
-      <option value="bangumi">Bangumi</option>
+      {Array.from(PROVIDERS, ([id, label]) => (
+        <option key={id} value={id}>
+          {label}
+        </option>
+      ))}
     </select>
   );
 }

@@ -1,4 +1,10 @@
-import type { AlbumPlan, CreditFilters, PlannedTrack } from "./types";
+import { extraArtists } from "./credits";
+import type {
+  AlbumPlan,
+  CatalogAlbumRow,
+  CreditFilters,
+  PlannedTrack,
+} from "./types";
 
 // Keep these variants in sync with fold_variant_kanji in src/cache.rs.
 const VARIANTS: Readonly<Record<string, string>> = {
@@ -40,6 +46,87 @@ function normalize(text: string): string {
       String.fromCharCode(kana.charCodeAt(0) - KANA_OFFSET),
     )
     .replace(/\p{Script=Han}/gu, (char) => VARIANTS[char] ?? char);
+}
+
+export type CreditChoices = {
+  readonly [Field in keyof CreditFilters]: readonly string[];
+};
+
+const MAX_CHOICES = 12;
+const ARTIST_SEPARATOR = /,\s+|、|\s+\/\s+|\s+feat\.\s*/iu;
+
+function artistNames(line?: string | null): string[] {
+  if (!line) return [];
+  return line
+    .split(ARTIST_SEPARATOR)
+    .filter((name) => !/^various(?: artists?)?$/iu.test(name.trim()));
+}
+
+/** A matched track takes priority over the album's full list of names. */
+export function catalogChoices(
+  albums: readonly CatalogAlbumRow[],
+): CreditChoices {
+  const circle: string[] = [];
+  const artist: string[] = [];
+  for (const album of albums) {
+    if (album.circle) circle.push(album.circle);
+    if (album.search_match?.field === "artist") {
+      artist.push(...artistNames(album.search_match.value));
+      continue;
+    }
+    for (const name of extraArtists(album)) {
+      if (!/^various(?: artists?)?$/iu.test(name)) artist.push(name);
+    }
+    for (const credit of album.credits ?? []) artist.push(credit.name);
+  }
+  return { circle, artist };
+}
+
+/** Include the same local aliases and tags as the archive matcher. */
+export function archiveChoices(albums: readonly AlbumPlan[]): CreditChoices {
+  const circle: string[] = [];
+  const artist: string[] = [];
+  for (const { folder_hint, matched_metadata, tracks } of albums) {
+    if (folder_hint.circle) circle.push(folder_hint.circle);
+    if (matched_metadata?.circle) circle.push(matched_metadata.circle);
+    circle.push(...(matched_metadata?.circle_aliases ?? []));
+    for (const { tags } of tracks) {
+      if (tags.circle) circle.push(tags.circle);
+      artist.push(
+        ...artistNames(tags.artist),
+        ...artistNames(tags.album_artist),
+      );
+    }
+  }
+  return { circle, artist };
+}
+
+/** Rank exact and prefix matches first, then commonly occurring names. */
+export function suggestCredits(
+  query: string,
+  names: readonly string[],
+): string[] {
+  const term = normalize(query.trim());
+  const matches = new Map<
+    string,
+    { name: string; rank: number; count: number }
+  >();
+  for (const raw of names) {
+    const name = raw.trim();
+    const key = normalize(name);
+    if (!key || !key.includes(term)) continue;
+    const previous = matches.get(key);
+    if (previous) {
+      previous.count++;
+      continue;
+    }
+    const rank = key === term ? 0 : key.startsWith(term) ? 1 : 2;
+    matches.set(key, { name, rank, count: 1 });
+  }
+  return [...matches.values()]
+    .sort((a, b) => a.rank - b.rank || b.count - a.count)
+    .slice(0, MAX_CHOICES)
+    .map(({ name }) => name);
 }
 
 function compactCatalog(text: string): string {

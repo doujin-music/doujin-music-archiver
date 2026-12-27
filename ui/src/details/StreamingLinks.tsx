@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { fetchStreamingLinks } from "../api";
 import type { StreamingQuery, StreamingResult } from "../types";
-import { Icon } from "./Icon";
-import { ActionButton } from "./MotionControls";
+import { Icon } from "../components/Icon";
+import { ActionButton } from "../components/MotionControls";
 import "./streaming.css";
 
 interface Props extends StreamingQuery {

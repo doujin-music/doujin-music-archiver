@@ -274,6 +274,24 @@ export interface CatalogSearchMatch {
   track_count: number;
 }
 
+/** A source's ordered credit, which may have no linked artist profile. */
+export interface CatalogCredit {
+  readonly name: string;
+  readonly role: string;
+  readonly artist_id?: string | null;
+  readonly raw_role?: string | null;
+}
+
+/** A single representative role for each contributor in both releases. */
+export interface RelatedAlbum {
+  readonly album: CatalogAlbumRow;
+  readonly shared: readonly {
+    readonly artist_id: string;
+    readonly role: string;
+    readonly name: string;
+  }[];
+}
+
 export interface CatalogAlbumRow {
   provider: string;
   album_id: string;
@@ -287,6 +305,12 @@ export interface CatalogAlbumRow {
   track_count: number;
   source_url: string | null;
   search_match?: CatalogSearchMatch;
+  label?: string | null;
+  publisher?: string | null;
+  disc_count?: number | null;
+  duration_seconds?: number | null;
+  duration_raw?: string | null;
+  credits?: readonly CatalogCredit[];
 }
 
 export interface CatalogTrackRow {
@@ -299,6 +323,7 @@ export interface CatalogTrackRow {
   original_artist: string | null;
   original_work: string | null;
   original_url: string | null;
+  credits?: readonly CatalogCredit[];
 }
 
 export interface PagedResponse<T> {
@@ -308,7 +333,31 @@ export interface PagedResponse<T> {
   items: T[];
 }
 
+/** Profile and works are scoped to a single provider and artist ID. */
+export interface ArtistPage extends PagedResponse<CatalogAlbumRow> {
+  artist: {
+    provider: string;
+    artist_id: string;
+    name: string;
+    artist_type?: string | null;
+    image_url?: string | null;
+    source_url?: string | null;
+    description?: string | null;
+  };
+  roles: { role: string; album_count: number }[];
+}
+
+export interface CircleSource {
+  provider: string;
+  name: string;
+  artistId?: string;
+}
+
+export type CatalogSelection =
+  | { kind: "catalog"; album: CatalogAlbumRow; origin?: HTMLElement }
+  | { kind: "timeline"; circle: CircleSource };
+
 export type DrawerSelection =
   | { kind: "track"; albumIdx: number; trackIdx: number }
-  | { kind: "catalog"; album: CatalogAlbumRow }
+  | CatalogSelection
   | null;

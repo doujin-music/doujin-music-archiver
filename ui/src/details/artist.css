@@ -1,0 +1,147 @@
+.artist-detail {
+  min-height: min(50dvh, 360px);
+}
+
+.artist-header,
+.artist-work {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.artist-header {
+  margin-bottom: 18px;
+}
+
+.artist-header a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  color: var(--muted);
+}
+
+.artist-header a:hover {
+  text-decoration: underline;
+}
+
+.artist-header a .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.artist-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+
+.artist-header .artist-art {
+  width: 72px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+}
+
+.artist-art img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.artist-bio {
+  grid-column: 1 / -1;
+  white-space: pre-line;
+}
+
+.artist-bio .collapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.artist-roles {
+  display: flex;
+  gap: 18px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-block: 1px solid var(--border);
+}
+
+.artist-roles button {
+  flex: none;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 11px 2px;
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.artist-roles button:is(:hover, [aria-pressed="true"]) {
+  color: var(--text);
+}
+
+.artist-roles button[aria-pressed="true"] {
+  font-weight: 600;
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.artist-order,
+.artist-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 12px;
+}
+
+.artist-order h3 {
+  font-size: 14px;
+}
+
+.artist-work {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  padding: 9px 5px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.artist-work:hover {
+  background: var(--accent-dim);
+}
+
+.artist-work strong,
+.artist-work .muted {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artist-work .muted {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.artist-error {
+  justify-content: center;
+}
+
+.artist-error p {
+  width: 100%;
+  text-align: center;
+}

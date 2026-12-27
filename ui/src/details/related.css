@@ -1,0 +1,159 @@
+.related-albums {
+  border-top: 1px solid var(--border);
+}
+
+.related-albums + .album-credits {
+  margin-top: 0;
+}
+
+.related-albums summary {
+  cursor: pointer;
+}
+
+.related-albums > summary,
+.related-title,
+.related-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.related-albums > summary {
+  list-style: none;
+  min-height: 48px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.related-albums > summary::-webkit-details-marker {
+  display: none;
+}
+
+.related-title span,
+.related-status,
+.related-more summary {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.related-albums > summary .icon:last-child {
+  margin-left: auto;
+  transition: transform 220ms var(--motion-ease);
+}
+
+.related-albums[open] > summary .icon:last-child {
+  transform: rotate(90deg);
+}
+
+.related-albums ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
+  gap: 8px 10px;
+  margin-bottom: 15px;
+  list-style: none;
+}
+
+.related-albums li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: start;
+  gap: 11px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  font-size: 12px;
+}
+
+.related-albums li:has(.related-title:is(:hover, :focus-visible)) {
+  border-color: var(--accent);
+}
+
+.related-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+
+.related-cover img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.related-title {
+  width: 100%;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  justify-content: space-between;
+  text-align: left;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  margin-bottom: 5px;
+  font-size: 14px;
+}
+
+.related-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 11px;
+}
+
+.related-title span {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.related-albums dl > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.related-albums dt {
+  flex: none;
+}
+
+.related-more {
+  position: relative;
+  width: fit-content;
+  padding-top: 3px;
+}
+
+.related-more summary:hover {
+  color: var(--text);
+}
+
+.related-status {
+  justify-content: center;
+  padding: 12px 0 20px;
+}
+
+@media (pointer: coarse) {
+  .related-more summary {
+    padding-block: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .related-albums[open] ol {
+    animation: related-appear 280ms var(--motion-ease);
+  }
+}
+
+@keyframes related-appear {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}

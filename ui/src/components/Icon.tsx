@@ -41,6 +41,13 @@ const icons = {
   moon: <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z" />,
   grid: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
   list: <path d="M8 6h12M8 12h12M8 18h12M4 6h.2M4 12h.2M4 18h.2" />,
+  timeline: (
+    <>
+      <path d="M2 12h3m4 0h6m4 0h3M7 10V5m10 9v5" />
+      <circle cx="7" cy="12" r="2" />
+      <circle cx="17" cy="12" r="2" />
+    </>
+  ),
   refresh: (
     <path d="M21 5v6h-6M3 19v-6h6m12-2A9 9 0 0 0 4 8m-1 5a9 9 0 0 0 17 3" />
   ),

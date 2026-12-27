@@ -1,8 +1,13 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
+import { providerLabel } from "../credits";
 import type { CircleAliasEntry, PagedResponse } from "../types";
-import { PageHeading, Pagination, SourceFilter } from "./LibraryControls";
-import { ActionButton } from "./MotionControls";
+import {
+  PageHeading,
+  Pagination,
+  SourceFilter,
+} from "../components/LibraryControls";
+import { ActionButton } from "../components/MotionControls";
 
 interface Props {
   page: PagedResponse<CircleAliasEntry>;
@@ -97,7 +102,7 @@ export function AliasesView({
               <th style={{ width: "30%" }}>社团归一标准名</th>
               <th>异体字 / 罗马音 / 假名别名</th>
               <th style={{ width: "24%" }}>归一化键 (Key)</th>
-              <th style={{ width: 92 }}>来源</th>
+              <th style={{ width: 104 }}>来源</th>
             </tr>
           </thead>
           <tbody>
@@ -129,7 +134,7 @@ export function AliasesView({
                     <span
                       className={`tag ${item.source_provider === "manual" ? "tag-ok" : "tag-info"}`}
                     >
-                      {item.source_provider}
+                      {providerLabel(item.source_provider)}
                     </span>
                   </td>
                 </tr>

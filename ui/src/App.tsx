@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CATALOG_ONLY,
   executeApply,
   fetchAliasesPage,
   fetchCatalogPage,
@@ -11,15 +12,16 @@ import {
   triggerIncrementalSync,
   updateServerConfig,
 } from "./api";
-import { AliasesView } from "./components/AliasesView";
-import { ArchiveTracksView } from "./components/ArchiveTracksView";
-import { CatalogView } from "./components/CatalogView";
-import { CheckpointsView } from "./components/CheckpointsView";
+import { AliasesView } from "./views/AliasesView";
+import { ArchiveTracksView } from "./views/ArchiveTracksView";
+import { CatalogView } from "./views/CatalogView";
+import { CheckpointsView } from "./views/CheckpointsView";
 import { Icon } from "./components/Icon";
 import type { ViewOptions } from "./components/LibraryControls";
 import { ActionButton } from "./components/MotionControls";
 import { Sidebar, ThemeToggle, useDisplayFlag } from "./components/Navigation";
-import { RightDrawer } from "./components/RightDrawer";
+import { RightDrawer } from "./details/RightDrawer";
+import { textLanguage } from "./language";
 import type {
   ActiveTab,
   CatalogAlbumRow,
@@ -51,7 +53,7 @@ const EMPTY_ALIASES: PagedResponse<CircleAliasEntry> = {
 
 const SEARCH_HINTS: Record<ActiveTab, string> = {
   archive: "搜索专辑、曲目、原曲、社团、盘号…",
-  catalog: "搜索专辑、曲目、歌手等，用空格组合关键词",
+  catalog: "搜索专辑、曲目、作者或厂牌",
   aliases: "搜索社团标准名、别名…",
   settings: "搜索断点、任务或目录…",
 };
@@ -63,7 +65,8 @@ export function App() {
   const [tableView, setTableView] = useDisplayFlag("table-view");
   const mainRef = useRef<HTMLElement>(null);
   const [state, setState] = useState<UiStatePayload | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("archive");
+  const [selectedTab, setActiveTab] = useState<ActiveTab>("archive");
+  const activeTab = CATALOG_ONLY ? "catalog" : selectedTab;
   const [keyword, setKeyword] = useState("");
   const [debouncedKw, setDebouncedKw] = useState("");
   const [isComposing, setIsComposing] = useState(false);
@@ -233,12 +236,13 @@ export function App() {
   );
 
   useEffect(() => {
+    if (CATALOG_ONLY) return;
     void refreshState();
     return () => stateRequest.current?.abort();
   }, [refreshState]);
 
   useEffect(() => {
-    if (!autoRefresh || busyAction) return;
+    if (CATALOG_ONLY || !autoRefresh || busyAction) return;
     const id = window.setInterval(() => {
       if (!stateRequest.current) void refreshState();
     }, STATE_REFRESH_MS);
@@ -435,12 +439,18 @@ export function App() {
     setDrawer(null);
   }
 
-  function showCredit(credits: CreditFilters): void {
+  function showCredit(field: keyof CreditFilters, name: string): void {
+    const inCatalog = activeTab === "catalog";
+    const credits = {
+      ...(inCatalog ? catalogCredits : EMPTY_CREDITS),
+      [field]: name.trim(),
+    };
+    const nextKeyword = inCatalog ? keyword : "";
     switchTab("catalog");
-    setCatProvider("");
+    if (!inCatalog) setCatProvider("");
     setCatalogCredits(credits);
-    setKeyword("");
-    search("", credits);
+    setKeyword(nextKeyword);
+    search(nextKeyword, credits);
   }
 
   return (
@@ -459,11 +469,13 @@ export function App() {
         }
       }}
     >
-      <Sidebar
-        activeTab={activeTab}
-        hidden={sidebarHidden}
-        onNavigate={switchTab}
-      />
+      {!CATALOG_ONLY && (
+        <Sidebar
+          activeTab={activeTab}
+          hidden={sidebarHidden}
+          onNavigate={switchTab}
+        />
+      )}
       <div className="workspace">
         <main
           ref={mainRef}
@@ -472,17 +484,19 @@ export function App() {
           onCompositionEnd={() => setIsComposing(false)}
         >
           <header className="topbar">
-            <ActionButton
-              type="button"
-              className="icon-button"
-              aria-label={sidebarLabel}
-              title={sidebarLabel}
-              aria-controls="library-sidebar"
-              aria-expanded={!sidebarHidden}
-              onClick={() => setSidebarHidden(!sidebarHidden)}
-            >
-              <Icon name="menu" />
-            </ActionButton>
+            {!CATALOG_ONLY && (
+              <ActionButton
+                type="button"
+                className="icon-button"
+                aria-label={sidebarLabel}
+                title={sidebarLabel}
+                aria-controls="library-sidebar"
+                aria-expanded={!sidebarHidden}
+                onClick={() => setSidebarHidden(!sidebarHidden)}
+              >
+                <Icon name="menu" />
+              </ActionButton>
+            )}
             <form
               className="search-box"
               role="search"
@@ -494,6 +508,7 @@ export function App() {
               <Icon name="search" />
               <input
                 ref={searchRef}
+                lang={textLanguage(keyword)}
                 value={keyword}
                 onChange={(event) => setKeyword(event.target.value)}
                 placeholder={SEARCH_HINTS[activeTab]}
@@ -521,49 +536,57 @@ export function App() {
               </ActionButton>
             </form>
             <div className="topbar-actions">
-              <ActionButton
-                type="button"
-                className="tool"
-                aria-label="增量同步"
-                title="增量同步"
-                disabled={busyAction !== null || state?.sync_running}
-                onClick={handleIncrementalSync}
-              >
-                <Icon name="sync" />
-                <span>{state?.sync_running ? "同步中…" : "增量同步"}</span>
-              </ActionButton>
-              <ActionButton
-                type="button"
-                className="tool"
-                aria-label="刷新计划"
-                title="刷新计划"
-                disabled={busyAction !== null}
-                onClick={handleRebuildPlan}
-              >
-                <Icon name="refresh" />
-                <span>{busyAction === "plan" ? "扫描中…" : "刷新计划"}</span>
-              </ActionButton>
-              <ActionButton
-                type="button"
-                className="primary tool"
-                aria-label="执行归档"
-                title="执行归档"
-                disabled={busyAction !== null || totalPlannedTracks === 0}
-                onClick={handleApply}
-              >
-                <Icon name="archive" />
-                <span>{busyAction === "apply" ? "执行中…" : "执行归档"}</span>
-              </ActionButton>
-              <ActionButton
-                type="button"
-                className="icon-button"
-                aria-pressed={autoRefresh}
-                title="自动刷新（每 5 秒）"
-                aria-label="自动刷新"
-                onClick={() => setAutoRefresh(!autoRefresh)}
-              >
-                <Icon name="timer" />
-              </ActionButton>
+              {!CATALOG_ONLY && (
+                <>
+                  <ActionButton
+                    type="button"
+                    className="tool"
+                    aria-label="增量同步"
+                    title="增量同步"
+                    disabled={busyAction !== null || state?.sync_running}
+                    onClick={handleIncrementalSync}
+                  >
+                    <Icon name="sync" />
+                    <span>{state?.sync_running ? "同步中…" : "增量同步"}</span>
+                  </ActionButton>
+                  <ActionButton
+                    type="button"
+                    className="tool"
+                    aria-label="刷新计划"
+                    title="刷新计划"
+                    disabled={busyAction !== null}
+                    onClick={handleRebuildPlan}
+                  >
+                    <Icon name="refresh" />
+                    <span>
+                      {busyAction === "plan" ? "扫描中…" : "刷新计划"}
+                    </span>
+                  </ActionButton>
+                  <ActionButton
+                    type="button"
+                    className="primary tool"
+                    aria-label="执行归档"
+                    title="执行归档"
+                    disabled={busyAction !== null || totalPlannedTracks === 0}
+                    onClick={handleApply}
+                  >
+                    <Icon name="archive" />
+                    <span>
+                      {busyAction === "apply" ? "执行中…" : "执行归档"}
+                    </span>
+                  </ActionButton>
+                  <ActionButton
+                    type="button"
+                    className="icon-button"
+                    aria-pressed={autoRefresh}
+                    title="自动刷新（每 5 秒）"
+                    aria-label="自动刷新"
+                    onClick={() => setAutoRefresh(!autoRefresh)}
+                  >
+                    <Icon name="timer" />
+                  </ActionButton>
+                </>
+              )}
               <ThemeToggle />
             </div>
           </header>
@@ -646,7 +669,12 @@ export function App() {
                   setCatOffset(0);
                 }}
                 onPageChange={setCatOffset}
-                onSelectAlbum={(album) => setDrawer({ kind: "catalog", album })}
+                onSelectAlbum={(album, origin) =>
+                  setDrawer({ kind: "catalog", album, origin })
+                }
+                onSelectCircle={(circle) =>
+                  setDrawer({ kind: "timeline", circle })
+                }
               />
             )}
 
@@ -708,8 +736,8 @@ export function App() {
               { aliasesChanged: true },
             );
           }}
-          onFilterByCircle={(circle) => showCredit({ circle, artist: "" })}
-          onFilterByArtist={(artist) => showCredit({ circle: "", artist })}
+          onFilterByCircle={(circle) => showCredit("circle", circle)}
+          onFilterByArtist={(artist) => showCredit("artist", artist)}
         />
       </div>
     </div>

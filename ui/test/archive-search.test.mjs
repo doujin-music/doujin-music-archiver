@@ -14,7 +14,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { ArchiveTracksView } = await vite.ssrLoadModule(
-  "/src/components/ArchiveTracksView.tsx",
+  "/src/views/ArchiveTracksView.tsx",
 );
 
 const album = {
